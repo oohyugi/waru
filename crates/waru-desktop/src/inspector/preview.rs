@@ -145,17 +145,11 @@ impl Inspector {
                                     );
                                 };
                             for rect in &marks {
-                                paint(
-                                    window,
-                                    *rect,
-                                    alpha(ACCENT, 0x33),
-                                    ACCENT,
-                                    BorderStyle::Solid,
-                                );
+                                paint(window, *rect, alpha(PASS, 0x33), PASS, BorderStyle::Solid);
                             }
                             if let Some((rect, named)) = hover_rect {
                                 let (fill, border) = if named {
-                                    (alpha(ACCENT, 0x18), ACCENT)
+                                    (alpha(PASS, 0x18), PASS)
                                 } else {
                                     (alpha(FAIL, 0x18), RECORD)
                                 };
@@ -168,7 +162,7 @@ impl Inspector {
             )
             .when(live_assert, |d| {
                 let (label, color) = match &hover_label {
-                    Some(Some(sentence)) => (sentence.clone(), ACCENT),
+                    Some(Some(sentence)) => (sentence.clone(), PASS),
                     Some(None) => (
                         "No text or accessibility label · cannot be asserted".to_string(),
                         RECORD,

@@ -343,7 +343,7 @@ impl Inspector {
             // Run steps are kept in English; shown in the chosen language.
             let sentence = &waru_core::scenario::translate_step(sentence, lang);
             let (mark, color) = match result.as_ref().map(|r| &r.outcome) {
-                Some(Outcome::Passed) => ("✓", ACCENT),
+                Some(Outcome::Passed) => ("✓", PASS),
                 Some(_) => ("✗", FAIL),
                 None if run.current == Some(index) => ("▶", TEXT),
                 None => ("·", MUTED),

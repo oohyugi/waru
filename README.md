@@ -8,6 +8,12 @@ waru. is a desktop app (macOS, Rust + GPUI) for QA teams. You record test scenar
 
 Elements are named by the text on screen or their accessibility label, never by coordinates or resource ids. The same scenario reads well for non-technical people and can run on more than one platform.
 
+## Demo
+
+Recording a scenario on the iOS Simulator: create a feature and a scenario, pick Settings as the app to test and press **Record into scenario**. waru. opens Settings from a clean state, **✓ Assert** on "Passwords" marks it green and becomes a `Then` step, and **Stop & save** writes the Gherkin.
+
+![Recording "open setting" in waru.: create a feature and scenario, record Settings, assert Passwords is visible, save as Gherkin](docs/images/waru-demo.gif)
+
 ## QA workflow
 
 1. **Project**: one folder per app under test, picked from the menu in the top bar. A QA can keep several projects in different folders.

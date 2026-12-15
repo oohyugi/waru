@@ -559,7 +559,7 @@ impl Inspector {
             let current =
                 run.is_some_and(|r| r.running && r.current == Some(i)) && result.is_some();
             let (mark, color) = match result.and_then(|(_, r)| r.as_ref()).map(|r| &r.outcome) {
-                Some(Outcome::Passed) => ("✓", ACCENT),
+                Some(Outcome::Passed) => ("✓", PASS),
                 Some(_) => ("✗", FAIL),
                 None if current => ("▶", TEXT),
                 None => ("·", MUTED),

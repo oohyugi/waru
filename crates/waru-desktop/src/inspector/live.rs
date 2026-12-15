@@ -863,7 +863,7 @@ impl Inspector {
             "assert",
             "Assert visible · click an element you expect on screen",
             can_assert,
-            if assert_on { ACCENT } else { TEXT },
+            if assert_on { PASS } else { TEXT },
         )
         .when(assert_on, |d| d.bg(rgb(SELECTED)))
         .on_click(cx.listener(|v, _, _, cx| {
