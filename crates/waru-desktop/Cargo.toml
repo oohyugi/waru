@@ -1,0 +1,23 @@
+[package]
+name = "waru-desktop"
+description = "waru. desktop app: record, edit and run mobile QA scenarios with evidence"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "waru"
+path = "src/main.rs"
+
+[dependencies]
+waru-core = { path = "../waru-core" }
+waru-ios = { path = "../waru-ios" }
+waru-android = { path = "../waru-android" }
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+image.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+
+[features]
+runtime-shaders = ["gpui/runtime_shaders"]

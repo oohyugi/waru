@@ -1,0 +1,19 @@
+[package]
+name = "waru-ios"
+description = "iOS Simulator driver for waru.: simctl, idb, Live, replay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+waru-core = { path = "../waru-core" }
+serde_json.workspace = true
+image.workspace = true
+libc = "0.2"
+tonic = { version = "0.14", default-features = false, features = ["transport", "codegen"] }
+tonic-prost = "0.14"
+prost = "0.14"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+tokio-stream = "0.1"
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", features = ["util"] }

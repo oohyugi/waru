@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node class="android.widget.FrameLayout" package="waru.demo" bounds="[0,0][360,720]" enabled="true">
+    <node text="Demo header" content-desc="Demo screen" class="android.view.View" bounds="[0,0][360,110]"/>
+    <node text="Feature context" class="android.view.View" bounds="[24,140][336,235]"/>
+    <node text="All" resource-id="waru.demo:id/filter_all" class="android.widget.Button" bounds="[24,275][174,325]" clickable="true" enabled="true" selected="true"/>
+    <node text="Unread" resource-id="waru.demo:id/filter_unread" class="android.widget.Button" bounds="[186,275][336,325]" clickable="true" enabled="true" selected="false"/>
+    <node text="First notification" class="android.view.View" bounds="[24,365][336,445]"/>
+    <node text="Second notification" class="android.view.View" bounds="[24,465][336,545]"/>
+  </node>
+</hierarchy>

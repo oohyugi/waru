@@ -1,0 +1,10 @@
+/target/
+.DS_Store
+/recordings/
+# This folder opened as a waru. project: local test data, not source.
+/waru.project.json
+/features/
+/runs/
+
+# Internal planning notes, kept local
+sdlc-platform-foundation.md

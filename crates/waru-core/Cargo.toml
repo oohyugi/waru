@@ -1,0 +1,12 @@
+[package]
+name = "waru-core"
+description = "Projects, features and Gherkin scenarios, replay runner and recording sessions for waru. QA automation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+regex = "1"
+libc = "0.2"
