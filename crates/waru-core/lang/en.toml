@@ -1,0 +1,81 @@
+# waru. language pack: English, the base language.
+#
+# Feature files on disk are always written with this pack. Every other pack
+# only changes how steps read inside waru. (editor, recording, run results);
+# the steps behind the sentences are the same.
+#
+# Templates
+#   The first template of each entry is what waru. writes; every template is
+#   accepted when reading. In a template:
+#     {target} {anchor} {trigger}  an element, written with one of [targets]
+#     {app} {value} {text} {direction}  a value, always inside quotes
+#     {x} {y}  a whole percentage
+#     {action}  a tap or back-button sentence of this language
+#     [ … ]  optional words; on writing, kept only when they hold a value
+#     …  any words (read only)
+#   Lowercase words in front of an element (`the button`, `menu`) never change
+#   the search and need no template.
+
+code = "en"
+name = "English"
+
+[keywords]
+feature = ["Feature"]
+background = ["Background"]
+scenario = ["Scenario"]
+given = ["Given"]
+when = ["When"]
+then = ["Then"]
+and = ["And"]
+but = ["But"]
+other = ["Examples", "Rule", "Scenario Outline"]
+
+[targets]
+text = ['text "{v}"', '[with ][the ]text "{v}"']
+text_contains = ['an element containing text "{v}"', '[an ][element ]containing text "{v}"']
+label = ['"{v}"']
+label_contains = ['an element containing "{v}"', '[an ][element ]containing "{v}"']
+tab = ['tab "{v}"', '[the ]tab "{v}"']
+
+[directions]
+up = "up"
+down = "down"
+left = "left"
+right = "right"
+
+[steps]
+optional = ['{action} if {trigger} appears']
+tap_point = ['the user taps position "{x}%, {y}%"', 'the user taps [the ]position "{x}%, {y}%"']
+open_app = ['the user opens the app "{app}"', 'the user opens [the ]app "{app}"']
+tap = ['the user taps {target}', 'the user taps {target}[ on …]']
+long_press = ['the user long-presses {target}', 'the user long presses {target}']
+scroll_to = ['the user scrolls to {target}']
+swipe_to_find = ['the user swipes "{direction}"[ on {anchor}] to find {target}']
+swipe = ['the user swipes the screen "{direction}"']
+enter_text = ['the user enters "{value}" into {target}']
+type_text = ['the user types "{value}"']
+back = ['the user presses the back button']
+home = ['the user presses the home button']
+visible = ['{target} is visible', '[the ]page [list ]"{text}" is shown']
+popup = ['whenever {trigger} appears, {action}']
+
+[messages]
+file_managed = "Managed by waru. The @id-… tag links each Scenario to its Run results; do not remove it."
+file_recorded = "Written by waru. from a recording. Review it before use; replay it with Run in waru."
+popups_comment = "Popups that may appear at any time; the runner closes them whenever they show."
+draft_comment = "Draft: no steps yet. Record or write its steps in waru."
+no_steps_recorded = "No steps recorded yet."
+add_expected_result = 'Add an expected result, for example: Then text "…" is visible'
+review_tap_point = "Review: this element has no text or accessibility label; the position is relative to the screen."
+review_swipe = "Review: a screen swipe without a target element; swipe to find an element instead where possible."
+review_swipe_anchor = 'Review: add on text "…" (text visible in the swiped area) if the automation needs an area.'
+review_unsupported = "No mapping for this sentence yet."
+popup_not_recognised = 'Popup rule not recognised: whenever "…" appears, the user taps "…" (or presses the back button)'
+empty_step = "Empty step"
+sentence_not_recognised = "Sentence not recognised; the run will fail at this step"
+title_required = "Scenario title is required"
+no_steps = "Scenario has no steps"
+only_first_scenario = "Only the first Scenario is run"
+text_before_feature = "Text before Feature: is ignored"
+not_a_step = "Not a step: start it with Given, When, Then, And or But (this line is ignored)"
+no_scenario_line = "No Scenario: line"

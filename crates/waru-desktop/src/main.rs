@@ -1,3 +1,4 @@
+mod assets;
 mod devices;
 mod inspector;
 use gpui::*;
@@ -96,43 +97,52 @@ fn main() {
         Some(project) => format!("waru. — {}", project.name()),
         None => "waru. — QA Automation".into(),
     };
-    Application::new().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
-        let bounds = Bounds::centered(None, size(px(1320.), px(850.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(1080.), px(650.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+            inspector::theme::apply(cx);
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
+            let bounds = Bounds::centered(None, size(px(1320.), px(850.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(1080.), px(650.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some(title.into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    inspector::Inspector::new(AdbInspector::discover(), demo, workspace, window, cx)
-                });
-                if emulator_smoke {
-                    view.update(cx, |view, cx| view.smoke_emulators(window, cx));
-                } else if smoke {
-                    view.update(cx, |view, cx| view.smoke_test(window, cx));
-                }
-                if live_smoke {
-                    view.update(cx, |view, cx| {
-                        view.smoke_live(ios_smoke.clone(), window, cx)
+                },
+                |window, cx| {
+                    let view = cx.new(|cx| {
+                        inspector::Inspector::new(
+                            AdbInspector::discover(),
+                            demo,
+                            workspace,
+                            window,
+                            cx,
+                        )
                     });
-                }
-                cx.new(|cx| gpui_component::Root::new(view, window, cx))
-            },
-        )
-        .expect("Cannot open waru. window");
-        cx.on_window_closed(|cx| cx.quit()).detach();
-        cx.activate(true);
-    });
+                    if emulator_smoke {
+                        view.update(cx, |view, cx| view.smoke_emulators(window, cx));
+                    } else if smoke {
+                        view.update(cx, |view, cx| view.smoke_test(window, cx));
+                    }
+                    if live_smoke {
+                        view.update(cx, |view, cx| {
+                            view.smoke_live(ios_smoke.clone(), window, cx)
+                        });
+                    }
+                    cx.new(|cx| gpui_component::Root::new(view, window, cx))
+                },
+            )
+            .expect("Cannot open waru. window");
+            cx.on_window_closed(|cx| cx.quit()).detach();
+            cx.activate(true);
+        });
 }
 /// Project registry, made on first run (see `Workspace::bootstrap`).
 fn workspace() -> waru_core::Result<waru_core::project::Workspace> {

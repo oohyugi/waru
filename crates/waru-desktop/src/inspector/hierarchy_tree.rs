@@ -35,9 +35,9 @@ impl Inspector {
                         .gap_1()
                         .text_xs()
                         .when(selected == Some(id), |d| {
-                            d.bg(rgb(0x334b37)).text_color(rgb(ACCENT))
+                            d.bg(rgb(SELECTED)).text_color(rgb(ACCENT))
                         })
-                        .when(selected != Some(id), |d| d.hover(|d| d.bg(rgb(0x21302a))))
+                        .when(selected != Some(id), |d| d.hover(|d| d.bg(rgb(HOVER))))
                         .when(!active, |d| d.opacity(0.5))
                         .child(
                             div()

@@ -12,9 +12,11 @@ mod scenario_editor;
 mod session_actions;
 mod simulators;
 mod smoke;
+pub mod theme;
 mod workspace;
 use gpui_component::input::InputState;
 use std::{path::PathBuf, time::Instant};
+use theme::*;
 use waru_android::{
     AdbInspector,
     emulator::{LiveFrame, LiveHandle},
@@ -34,52 +36,6 @@ use waru_core::{
     Hierarchy, RequestId, Timed, ViewportTransform,
 };
 
-const BG: u32 = 0x101917;
-const PANEL: u32 = 0x17221f;
-const BORDER: u32 = 0x2b3933;
-const TEXT: u32 = 0xe6eee9;
-const MUTED: u32 = 0x9dac9f;
-const ACCENT: u32 = 0xc5ef93;
-const RECORD: u32 = 0xe79888;
-/// Needs attention but did not fail: a result outdated by later edits.
-const WARN: u32 = 0xe3c27a;
-fn text(s: impl Into<SharedString>) -> Div {
-    div().child(s.into())
-}
-fn section(title: &str, subtitle: impl Into<SharedString>) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_4()
-        .border_b_1()
-        .border_color(rgb(BORDER))
-        .child(
-            text(title.to_string())
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD),
-        )
-        .child(text(subtitle).text_xs().text_color(rgb(MUTED)))
-}
-fn button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    enabled: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_3()
-        .py_2()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .text_sm()
-        .child(label.into())
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.bg(rgb(0x293a31)))
-        })
-        .when(!enabled, |d| d.opacity(0.4))
-}
 fn time_label(t: SystemTime) -> String {
     let sec = t
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -188,7 +144,7 @@ pub struct Inspector {
     ac_input: Entity<InputState>,
     note_input: Entity<InputState>,
     text_input: Entity<InputState>,
-    /// Editor for the saved recording's `scenario.id.feature`.
+    /// Editor for the saved recording's `scenario.feature`.
     scenario_editor: Entity<InputState>,
     /// The file's text as last loaded or saved; `None` until a saved recording's
     /// scenario is loaded into the editor.
@@ -262,6 +218,14 @@ impl Drop for Inspector {
     }
 }
 impl Inspector {
+    /// The language steps read in (editor, recording, run results); files on
+    /// disk stay English.
+    pub(super) fn lang(&self) -> core::scenario::Lang {
+        self.workspace
+            .as_ref()
+            .map(|w| w.language())
+            .unwrap_or_default()
+    }
     pub(super) fn platform(&self) -> core::feature::Platform {
         crate::devices::Devices::platform(self.serial.as_deref().unwrap_or(""))
     }
@@ -973,10 +937,10 @@ impl Render for Inspector {
                             .id("sessions-toggle")
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .rounded_sm()
                             .cursor_pointer()
                             .text_color(rgb(if self.sessions_sidebar { ACCENT } else { MUTED }))
-                            .hover(|s| s.bg(rgb(0x293a31)))
+                            .hover(|s| s.bg(rgb(HOVER)))
                             .child("☰")
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.sessions_sidebar = !v.sessions_sidebar;

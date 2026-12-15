@@ -200,7 +200,7 @@ impl Inspector {
                     .p_3()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .rounded_md()
+                    .rounded_sm()
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -230,7 +230,7 @@ impl Inspector {
             .p_3()
             .border_1()
             .border_color(rgb(BORDER))
-            .rounded_md()
+            .rounded_sm()
             .child(text("New iOS Simulator").font_weight(FontWeight::SEMIBOLD))
             .child(TextField::new(&self.simulators.name).disabled(!enabled))
             .child(
@@ -350,7 +350,7 @@ impl Inspector {
                 .child(text("Platform").text_color(rgb(MUTED)))
                 .child(
                     button("target-android", "Android", enabled)
-                        .when(!ios, |d| d.border_color(rgb(ACCENT)))
+                        .when(!ios, theme::on)
                         .on_click(cx.listener(|v, _, _, cx| {
                             if v.session_busy()
                                 || v.target_switch.is_some()
@@ -367,7 +367,7 @@ impl Inspector {
                 )
                 .child(
                     button("target-ios", "iOS", enabled)
-                        .when(ios, |d| d.border_color(rgb(ACCENT)))
+                        .when(ios, theme::on)
                         .on_click(cx.listener(|v, _, _, cx| {
                             if v.session_busy()
                                 || v.target_switch.is_some()

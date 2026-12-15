@@ -35,10 +35,6 @@ pub struct Manifest {
     pub app_package: Option<String>,
     #[serde(default)]
     pub created_unix_ms: u64,
-    /// Language new features are written in. Projects made before English
-    /// existed are Indonesian.
-    #[serde(default = "crate::scenario::Lang::legacy")]
-    pub language: crate::scenario::Lang,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,7 +75,6 @@ impl Project {
                 schema_version: 1,
                 name: name.into(),
                 app_package: None,
-                language: crate::scenario::Lang::default(),
                 created_unix_ms: SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -109,6 +104,9 @@ pub struct Registry {
     pub projects: Vec<PathBuf>,
     #[serde(default)]
     pub active: Option<PathBuf>,
+    /// The language steps read in inside waru. (files stay English).
+    #[serde(default)]
+    pub language: crate::scenario::Lang,
 }
 impl Registry {
     /// `None` when the file does not exist yet (first run).
@@ -223,6 +221,14 @@ impl Workspace {
             Project::create(root, &folder_name(root))?
         };
         self.activate(project)
+    }
+    /// The language steps read in inside waru.
+    pub fn language(&self) -> crate::scenario::Lang {
+        self.registry.language
+    }
+    pub fn set_language(&mut self, lang: crate::scenario::Lang) -> Result<()> {
+        self.registry.language = lang;
+        self.registry.save(&self.config_dir)
     }
     /// Forgets `root` (files stay); the first project that still opens becomes
     /// active when it was.
@@ -405,17 +411,6 @@ mod tests {
         assert_eq!(Project::open(&root).unwrap(), made);
         assert!(Project::create(&root, "Other").is_err());
         assert!(Project::create(&dir.join("x"), "  ").is_err());
-        // New projects write English; a manifest from before languages is Indonesian.
-        assert_eq!(made.manifest.language, crate::scenario::Lang::En);
-        fs::write(
-            root.join(MANIFEST),
-            r#"{"schema_version":1,"name":"Lama","created_unix_ms":1}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            Project::open(&root).unwrap().manifest.language,
-            crate::scenario::Lang::Id
-        );
         fs::remove_dir_all(dir).unwrap();
     }
 

@@ -133,7 +133,7 @@ pub fn parse_hierarchy(xml: &[u8]) -> Result<Hierarchy> {
             Event::DocType(_) | Event::GeneralRef(_) => {
                 return Err(xml_error("DTD and external entities are unsupported"));
             }
-            Event::Text(t) if !t.as_ref().iter().all(u8::is_ascii_whitespace) => {
+            Event::Text(t) if !t.iter().all(u8::is_ascii_whitespace) => {
                 return Err(xml_error("Unexpected hierarchy text"));
             }
             Event::Eof => break,

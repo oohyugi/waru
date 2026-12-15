@@ -402,7 +402,7 @@ impl Inspector {
                     .p_3()
                     .border_1()
                     .border_color(rgb(BORDER))
-                    .rounded_md()
+                    .rounded_sm()
                     .child(text(name).font_weight(FontWeight::SEMIBOLD))
                     .child(text(subtitle).text_xs().text_color(rgb(MUTED)))
                     .child(controls),
@@ -448,9 +448,7 @@ impl Inspector {
                     ),
                     enabled && !editing,
                 )
-                .when(selected, |d| {
-                    d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT))
-                })
+                .when(selected, theme::on)
                 .on_click(cx.listener(move |v, _, window, cx| {
                     if v.emulators.job.is_none() && v.emulators.editing.is_none() {
                         v.emulators.fields[1]

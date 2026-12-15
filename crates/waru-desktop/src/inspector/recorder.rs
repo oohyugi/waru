@@ -39,7 +39,7 @@ fn write_session(directory: &Path, session: &ManualSession) -> core::Result<()> 
     ];
     // A recording into a feature scenario writes its steps there instead.
     if !session.evidence_only && session.scenario.is_none() {
-        files.push(("scenario.id.feature", session.gherkin()));
+        files.push((waru_core::scenario::RECORDING_FEATURE, session.gherkin()));
         files.push(("scenario.json", Scenario::from_session(session).json()));
     }
     for (name, content) in files {
@@ -425,9 +425,14 @@ impl Inspector {
                         == Some(&selector)
                 })
         });
-        let sentence = Step::Visible { target: selector }.sentence();
+        let lang = self.lang();
+        let sentence = format!(
+            "{} {}",
+            lang.keywords().then(),
+            Step::Visible { target: selector }.sentence_in(lang)
+        );
         if repeated {
-            self.status = format!("Already expected: Then {sentence}");
+            self.status = format!("Already expected: {sentence}");
             cx.notify();
             return false;
         }
@@ -439,7 +444,7 @@ impl Inspector {
             frame,
             cx,
         );
-        self.status = format!("Expected result added: Then {sentence}");
+        self.status = format!("Expected result added: {sentence}");
         cx.notify();
         true
     }
@@ -524,7 +529,6 @@ impl Inspector {
             .as_ref()
             .map(|r| &r.session)
             .or(self.last_session.as_ref());
-        let heading = |s: &str| text(s.to_string()).text_xs().text_color(rgb(ACCENT));
         let field = |label: &str, input: &Entity<InputState>, hint: Option<Div>| {
             div()
                 .flex()
@@ -544,9 +548,7 @@ impl Inspector {
         ] {
             kinds = kinds.child(
                 button(id, label, !locked)
-                    .when(evidence_only == evidence, |d| {
-                        d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT))
-                    })
+                    .when(evidence_only == evidence, theme::on)
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.evidence_only = evidence;
                         v.title_error = false;
@@ -645,9 +647,7 @@ impl Inspector {
             ] {
                 results = results.child(
                     button(key, label, true)
-                        .when(self.manual_result == key, |d| {
-                            d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT))
-                        })
+                        .when(self.manual_result == key, theme::on)
                         .on_click(cx.listener(move |v, _, _, cx| {
                             if v.recording.is_some() {
                                 v.manual_result = key.into();
@@ -699,7 +699,7 @@ impl Inspector {
         {
             return self.scenario_editor_panel(saved, cx);
         }
-        let content=self.recording.as_ref().map(|r|r.session.gherkin()).or_else(||self.last_session.as_ref().map(ManualSession::gherkin)).unwrap_or_else(||"Start a recording to generate a scenario.\n\nSteps name elements by the text on screen or their accessibility label. After Stop & save, Run scenario replays the saved scenario.id.feature on the device.".into());
+        let content=self.recording.as_ref().map(|r|&r.session).or(self.last_session.as_ref()).map(|s|Scenario::from_session(s).gherkin_in(self.lang())).unwrap_or_else(||"Start a recording to generate a scenario.\n\nSteps name elements by the text on screen or their accessibility label. After Stop & save, Run scenario replays the saved scenario.feature on the device.".into());
         div()
             .id("scenario-panel")
             .size_full()
@@ -721,7 +721,7 @@ impl Inspector {
             .flex_col()
             .gap_1()
             .p_2()
-            .rounded_md()
+            .rounded_sm()
             .border_1()
             .w(px(SESSION_FIELD_W));
         match self.picked_titles() {
@@ -791,9 +791,7 @@ impl Inspector {
                     .px_2()
                     .py_1p5()
                     .text_xs()
-                    .when(self.shown_tab() == index, |d| {
-                        d.text_color(rgb(ACCENT)).border_color(rgb(ACCENT))
-                    })
+                    .when(self.shown_tab() == index, theme::on)
                     .on_click(cx.listener(move |v, _, _, cx| {
                         v.panel_tab = index;
                         cx.notify();
@@ -881,9 +879,7 @@ impl Inspector {
     /// while recording.
     pub(super) fn preview_controls(&self, refresh_ready: bool, cx: &mut Context<Self>) -> Div {
         let busy = self.running.is_some();
-        let selected = |d: Stateful<Div>, on: bool| {
-            d.when(on, |d| d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT)))
-        };
+        let selected = |d: Stateful<Div>, on: bool| d.when(on, theme::on);
         let modes = div()
             .flex()
             .gap_1()

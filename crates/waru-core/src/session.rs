@@ -288,7 +288,7 @@ impl ManualSession {
             if self.evidence_only || self.scenario.is_some() {
                 ""
             } else {
-                "<a href=\"scenario.id.feature\">Draft scenario</a> · "
+                "<a href=\"scenario.feature\">Draft scenario</a> · "
             }
         );
         for warning in &self.warnings {

@@ -127,7 +127,7 @@ fn resolve_value(value: &str) -> Result<String> {
     match value.strip_prefix('<').and_then(|v| v.strip_suffix('>')) {
         Some(name) => std::env::var(format!("WARU_{name}")).map_err(|_| {
             fail(format!(
-                "Nilai \"{value}\" tidak disimpan di scenario; jalankan waru dengan WARU_{name}=…"
+                "The value \"{value}\" is not stored in the scenario; run waru. with WARU_{name}=…"
             ))
         }),
         None => Ok(value.into()),
@@ -208,10 +208,10 @@ impl Runner<'_> {
         else {
             return Ok(false);
         };
-        let name = rule.trigger.phrase_in(self.scenario.lang);
+        let name = rule.trigger.phrase();
         if self.handled.borrow().len() >= MAX_POPUPS_PER_STEP {
             return Err(fail(format!(
-                "Popup {name} masih muncul setelah ditutup {MAX_POPUPS_PER_STEP} kali"
+                "Popup {name} still shows after closing it {MAX_POPUPS_PER_STEP} times"
             )));
         }
         self.dismiss(rule, screen)?;
@@ -225,7 +225,7 @@ impl Runner<'_> {
             Step::Tap { target } => {
                 let bounds = find(screen, target).ok_or_else(|| {
                     fail(format!(
-                        "Popup terlihat, tapi tombol penutupnya ({}) tidak ditemukan",
+                        "Popup is visible, but its close button ({}) was not found",
                         target.phrase()
                     ))
                 })?;
@@ -273,8 +273,8 @@ impl Runner<'_> {
                 return Err(match screen {
                     Err(e) => e,
                     Ok(_) => fail(format!(
-                        "Elemen {} tidak terlihat dalam {} detik",
-                        selector.phrase_in(self.scenario.lang),
+                        "Element {} not visible within {} seconds",
+                        selector.phrase(),
                         wait.as_secs()
                     )),
                 });
@@ -310,16 +310,14 @@ impl Runner<'_> {
             if previous.as_ref() == Some(&signature) {
                 if reversed {
                     return Err(fail(
-                        "Elemen tidak ditemukan setelah swipe sampai kedua ujung area",
+                        "Element not found after swiping to both ends of the area",
                     ));
                 }
                 reversed = true;
                 direction = direction.opposite();
             }
             if scrolls >= self.timing.max_scrolls {
-                return Err(fail(format!(
-                    "Elemen tidak ditemukan setelah {scrolls} kali swipe"
-                )));
+                return Err(fail(format!("Element not found after {scrolls} swipes")));
             }
             previous = Some(signature);
             let (area, at) = *path.get_or_insert_with(|| {
@@ -383,17 +381,17 @@ impl Runner<'_> {
         let detail = match step {
             Step::OpenApp { app } => {
                 d.open_app(app, self.scenario.apps.get(app), c)?;
-                "aplikasi terbuka".into()
+                "app opened".into()
             }
             Step::Tap { target } => {
                 let p = self.wait_for(target)?;
                 d.tap(p.0, p.1, c)?;
-                format!("tap di {}", at(p))
+                format!("tapped at {}", at(p))
             }
             Step::LongPress { target } => {
                 let p = self.wait_for(target)?;
                 d.long_press(p.0, p.1, c)?;
-                format!("tekan lama di {}", at(p))
+                format!("long-pressed at {}", at(p))
             }
             Step::ScrollTo {
                 target,
@@ -401,7 +399,7 @@ impl Runner<'_> {
                 anchor,
             } => {
                 let p = self.scroll_to(target, *direction, anchor.as_ref())?;
-                format!("terlihat di {}", at(p))
+                format!("visible at {}", at(p))
             }
             Step::Swipe { direction } => {
                 let s = d.screen(c)?;
@@ -413,7 +411,7 @@ impl Runner<'_> {
                     Direction::Right => ((0.2, 0.5), (0.8, 0.5)),
                 };
                 d.swipe((from.0 * w, from.1 * h), (to.0 * w, to.1 * h), c)?;
-                "geser layar".into()
+                "screen swiped".into()
             }
             Step::EnterText { target, value } => {
                 let value = resolve_value(value)?;
@@ -423,22 +421,22 @@ impl Runner<'_> {
                     self.sleep(self.timing.settle)?;
                 }
                 d.type_text(&value, c)?;
-                format!("{} karakter diketik", value.chars().count())
+                format!("{} characters typed", value.chars().count())
             }
             Step::PressBack => {
                 d.press(Key::Back, c)?;
-                "tombol kembali".into()
+                "back button pressed".into()
             }
             Step::PressHome => {
                 d.press(Key::Home, c)?;
-                "tombol home".into()
+                "home button pressed".into()
             }
-            Step::Visible { target } => format!("terlihat di {}", at(self.wait_for(target)?)),
+            Step::Visible { target } => format!("visible at {}", at(self.wait_for(target)?)),
             Step::TapPoint { x, y } => {
                 let s = d.screen(c)?;
                 let p = (x * s.width, y * s.height);
                 d.tap(p.0, p.1, c)?;
-                format!("tap di {}", at(p))
+                format!("tapped at {}", at(p))
             }
             Step::Optional { trigger, then } => {
                 let rule = PopupRule {
@@ -451,16 +449,16 @@ impl Runner<'_> {
                         && find(&screen, trigger).is_some()
                     {
                         self.dismiss(&rule, &screen)?;
-                        break "popup muncul dan ditutup".to_string();
+                        break "popup appeared and was closed".to_string();
                     }
                     if Instant::now() >= end {
-                        break "popup tidak muncul, dilewati".to_string();
+                        break "popup did not appear, skipped".to_string();
                     }
                     self.sleep(self.timing.poll)?;
                 }
             }
             Step::Unsupported { .. } => {
-                return Err(fail("Belum ada mapping untuk kalimat ini"));
+                return Err(fail("No mapping for this sentence yet"));
             }
         };
         if !matches!(step, Step::Visible { .. } | Step::ScrollTo { .. }) {
@@ -503,12 +501,12 @@ impl Runner<'_> {
             if popups.is_empty() {
                 detail
             } else {
-                format!("{detail} · popup ditutup: {}", popups.join(", "))
+                format!("{detail} · popup closed: {}", popups.join(", "))
             }
         });
         StepResult {
             index: index + 1,
-            sentence: step.sentence_in(self.scenario.lang),
+            sentence: step.sentence(),
             outcome: if result.is_ok() {
                 Outcome::Passed
             } else {
@@ -666,7 +664,6 @@ mod tests {
             steps,
             apps: Default::default(),
             popups,
-            lang: crate::scenario::Lang::Id,
         };
         let cancel = Cancellation::default();
         let mut runner = Runner::new(driver, &scenario, &cancel);
@@ -788,7 +785,11 @@ mod tests {
             }],
         );
         assert_eq!(results[0].outcome, Outcome::Failed);
-        assert!(results[0].detail.contains("ujung"), "{}", results[0].detail);
+        assert!(
+            results[0].detail.contains("both ends"),
+            "{}",
+            results[0].detail
+        );
     }
 
     #[test]
@@ -877,12 +878,12 @@ mod tests {
             results.iter().all(|r| r.outcome == Outcome::Passed),
             "{results:?}"
         );
-        assert_eq!(results[0].detail, "popup muncul dan ditutup");
+        assert_eq!(results[0].detail, "popup appeared and was closed");
         // Not showing: skipped, and the scenario carries on.
         let list = FakeList::new(5);
         let results = run_with(&list, vec![optional_close()], vec![]);
         assert_eq!(results[0].outcome, Outcome::Passed);
-        assert_eq!(results[0].detail, "popup tidak muncul, dilewati");
+        assert_eq!(results[0].detail, "popup did not appear, skipped");
         // Showing at another step: closed there, like a `Latar:` rule; the
         // optional step itself is then skipped.
         let list = FakeList::new(5).with_popup(0, false);
@@ -900,7 +901,7 @@ mod tests {
             results.iter().all(|r| r.outcome == Outcome::Passed),
             "{results:?}"
         );
-        assert_eq!(results[1].detail, "popup tidak muncul, dilewati");
+        assert_eq!(results[1].detail, "popup did not appear, skipped");
         assert_eq!(
             results.iter().map(|r| r.popups.len()).sum::<usize>(),
             1,
@@ -931,7 +932,7 @@ mod tests {
         );
         assert_eq!(results[0].outcome, Outcome::Failed);
         assert!(
-            results[0].detail.contains("masih muncul"),
+            results[0].detail.contains("still shows"),
             "{}",
             results[0].detail
         );

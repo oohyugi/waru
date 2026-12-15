@@ -33,7 +33,7 @@ fn status_mark(status: ScenarioStatus) -> (&'static str, u32) {
     match status {
         ScenarioStatus::Draft => ("◌", MUTED),
         ScenarioStatus::Ready => ("·", MUTED),
-        ScenarioStatus::Passed => ("✓", ACCENT),
+        ScenarioStatus::Passed => ("✓", PASS),
         ScenarioStatus::Failed => ("✗", RECORD),
     }
 }
@@ -328,12 +328,13 @@ impl Inspector {
                 .id(id)
                 .px_2()
                 .py_0p5()
-                .rounded_md()
+                .rounded_sm()
                 .border_1()
                 .text_xs()
                 .cursor_pointer()
-                .border_color(rgb(if on { ACCENT } else { BORDER }))
-                .text_color(rgb(if on { ACCENT } else { MUTED }))
+                .border_color(rgb(BORDER))
+                .text_color(rgb(MUTED))
+                .when(on, theme::on)
                 .child(label)
         };
         let mut row = div().flex().flex_wrap().gap_1();
@@ -411,8 +412,7 @@ impl Inspector {
                     .gap_2()
                     .child(
                         button("tree-save", save, true)
-                            .border_color(rgb(ACCENT))
-                            .text_color(rgb(ACCENT))
+                            .map(theme::on)
                             .on_click(cx.listener(|v, _, _, cx| v.submit_tree_form(cx))),
                     )
                     .child(button("tree-cancel", "Cancel", true).on_click(cx.listener(
@@ -483,6 +483,17 @@ impl Inspector {
                             v.open_tree_action(TreeAction::NewScenario(add.clone()), window, cx)
                         },
                     )))
+                    .children(waru_core::scenario::Lang::all().map(|lang| {
+                        let path = f.path.clone();
+                        menu_item(
+                            SharedString::from(format!("feature-copy-{}", lang.code())),
+                            format!("Copy as {}", lang.name()),
+                        )
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            v.tree_action = None;
+                            v.copy_feature(&path, lang, cx)
+                        }))
+                    }))
                     .child(menu_item("feature-dup", "Duplicate").on_click(cx.listener(
                         move |v, _, _, cx| {
                             if !v.tree_blocked(cx) {
@@ -598,12 +609,12 @@ impl Inspector {
                     .mb_1()
                     .px_2()
                     .py_1p5()
-                    .rounded_md()
+                    .rounded_sm()
                     .border_1()
                     .border_color(rgb(BORDER))
                     .text_sm()
                     .text_color(rgb(ACCENT))
-                    .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x293a31))))
+                    .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(rgb(HOVER))))
                     .when(busy, |d| d.opacity(0.4))
                     .child("+ New feature")
                     .on_click(cx.listener(|v, _, window, cx| {
@@ -654,11 +665,11 @@ impl Inspector {
                     .id(("feature", fi))
                     .px_1()
                     .py_1p5()
-                    .rounded_md()
+                    .rounded_sm()
                     .flex()
                     .gap_1()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x293a31)))
+                    .hover(|s| s.bg(rgb(HOVER)))
                     .child(
                         text(if open { "▾" } else { "▸" })
                             .w(px(14.))
@@ -783,13 +794,13 @@ impl Inspector {
                         .ml(px(14.))
                         .px_2()
                         .py_1()
-                        .rounded_md()
+                        .rounded_sm()
                         .flex()
                         .gap_2()
                         .items_center()
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(rgb(0x22332b)))
-                        .hover(|s| s.bg(rgb(0x293a31)))
+                        .when(selected, |d| d.bg(rgb(SELECTED)))
+                        .hover(|s| s.bg(rgb(HOVER)))
                         .child(
                             div()
                                 .flex_1()
@@ -853,11 +864,11 @@ impl Inspector {
                             .ml(px(14.))
                             .px_2()
                             .py_1()
-                            .rounded_md()
+                            .rounded_sm()
                             .text_xs()
                             .text_color(rgb(MUTED))
                             .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(ACCENT)).bg(rgb(0x293a31)))
+                            .hover(|s| s.text_color(rgb(ACCENT)).bg(rgb(HOVER)))
                             .child("+ New scenario")
                             .on_click(cx.listener(move |v, _, window, cx| {
                                 v.open_tree_action(TreeAction::NewScenario(add.clone()), window, cx)
@@ -885,38 +896,21 @@ impl Inspector {
     }
 }
 
-fn panel_box() -> Div {
-    div()
-        .mx_1()
-        .mb_1()
-        .p_2()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .rounded_md()
-        .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(BG))
-}
-fn menu_item(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .text_sm()
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(0x293a31)))
-        .child(label.into())
-}
-fn dots(id: impl Into<ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px_1()
-        .rounded_sm()
-        .text_sm()
-        .text_color(rgb(MUTED))
-        .cursor_pointer()
-        .hover(|s| s.text_color(rgb(TEXT)).bg(rgb(0x2f4238)))
-        .child("⋯")
+impl Inspector {
+    /// Puts the feature file, in `lang`, on the clipboard.
+    fn copy_feature(
+        &mut self,
+        path: &std::path::Path,
+        lang: waru_core::scenario::Lang,
+        cx: &mut Context<Self>,
+    ) {
+        self.status = match waru_core::feature::FeatureFile::load(path) {
+            Ok(file) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(file.doc.compose_in(lang)));
+                format!("Copied {} as {}", file.doc.feature, lang.name())
+            }
+            Err(e) => format!("Not copied: {e}"),
+        };
+        cx.notify();
+    }
 }

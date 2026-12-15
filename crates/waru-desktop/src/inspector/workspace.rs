@@ -214,16 +214,16 @@ impl Inspector {
                 .id(id)
                 .px_3()
                 .py_1p5()
-                .rounded_md()
+                .rounded_sm()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x293a31)))
+                .hover(|s| s.bg(rgb(HOVER)))
         };
         let mut list = div()
             .w(px(320.))
             .p_1()
             .flex()
             .flex_col()
-            .rounded_md()
+            .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(PANEL))
@@ -333,7 +333,7 @@ impl Inspector {
             let open = self.last_output.as_ref() == Some(&s.dir);
             let (mark, color) = match (s.evidence_only, s.last_replay) {
                 (true, _) => ("○", MUTED),
-                (false, Some(true)) => ("✓", ACCENT),
+                (false, Some(true)) => ("✓", PASS),
                 (false, Some(false)) => ("✗", RECORD),
                 (false, None) => ("●", MUTED),
             };
@@ -348,11 +348,11 @@ impl Inspector {
                 .id(("session", i))
                 .px_2()
                 .py_1p5()
-                .rounded_md()
+                .rounded_sm()
                 .flex()
                 .gap_2()
-                .when(open, |d| d.bg(rgb(0x22332b)))
-                .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(rgb(0x293a31))))
+                .when(open, |d| d.bg(rgb(SELECTED)))
+                .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(rgb(HOVER))))
                 .when(busy && !open, |d| d.opacity(0.5))
                 .child(text(mark).text_sm().text_color(rgb(color)))
                 .child(
@@ -386,7 +386,7 @@ impl Inspector {
                             .text_sm()
                             .text_color(rgb(MUTED))
                             .cursor_pointer()
-                            .hover(|s| s.text_color(rgb(TEXT)).bg(rgb(0x2f4238)))
+                            .hover(|s| s.text_color(rgb(TEXT)).bg(rgb(SELECTED)))
                             .child("⋯")
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 cx.stop_propagation();

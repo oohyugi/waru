@@ -66,7 +66,7 @@ impl Inspector {
             None => self
                 .last_output
                 .as_ref()
-                .is_some_and(|d| d.join("scenario.id.feature").is_file()),
+                .is_some_and(|d| Scenario::feature_path(d).is_file()),
         }
     }
     pub(super) fn stop_scenario(&mut self) {
@@ -199,7 +199,7 @@ impl Inspector {
             steps: scenario
                 .steps
                 .iter()
-                .map(|s| (s.sentence_in(scenario.lang), None))
+                .map(|s| (s.sentence(), None))
                 .collect(),
             current: None,
             running: true,
@@ -238,7 +238,7 @@ impl Inspector {
                         {
                             return StepResult {
                                 index: 1,
-                                sentence: scenario_ref.steps[0].sentence_in(scenario_ref.lang),
+                                sentence: scenario_ref.steps[0].sentence(),
                                 outcome: Outcome::Failed,
                                 detail: format!("Target preparation failed: {error}"),
                                 duration_ms: 0,
@@ -331,17 +331,20 @@ impl Inspector {
                     format!("{} · {}", run.summary, run.title)
                 })
                 .text_color(rgb(if run.summary.starts_with("PASSED") {
-                    ACCENT
+                    PASS
                 } else if run.running {
                     TEXT
                 } else {
-                    0xe79888
+                    FAIL
                 })),
             );
+        let lang = self.lang();
         for (index, (sentence, result)) in run.steps.iter().enumerate() {
+            // Run steps are kept in English; shown in the chosen language.
+            let sentence = &waru_core::scenario::translate_step(sentence, lang);
             let (mark, color) = match result.as_ref().map(|r| &r.outcome) {
                 Some(Outcome::Passed) => ("✓", ACCENT),
-                Some(_) => ("✗", 0xe79888),
+                Some(_) => ("✗", FAIL),
                 None if run.current == Some(index) => ("▶", TEXT),
                 None => ("·", MUTED),
             };

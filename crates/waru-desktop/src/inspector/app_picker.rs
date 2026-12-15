@@ -145,9 +145,9 @@ impl Inspector {
                     .id(id)
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .rounded_sm()
                     .cursor_pointer()
-                    .hover(|s| s.bg(rgb(0x293a31)))
+                    .hover(|s| s.bg(rgb(HOVER)))
                     .when(on, |d| d.text_color(rgb(ACCENT)))
                     .child(text(label).text_sm())
                     .children(package.map(|p| text(p).text_xs().text_color(rgb(MUTED))))
@@ -203,7 +203,7 @@ impl Inspector {
                 .child(
                     div()
                         .p_1()
-                        .rounded_md()
+                        .rounded_sm()
                         .border_1()
                         .border_color(rgb(BORDER))
                         .child(list),

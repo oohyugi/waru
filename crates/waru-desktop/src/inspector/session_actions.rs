@@ -163,7 +163,7 @@ impl Inspector {
             .flex()
             .flex_col()
             .gap_1()
-            .rounded_md()
+            .rounded_sm()
             .border_1()
             .border_color(rgb(BORDER))
             .bg(rgb(BG));
@@ -173,10 +173,10 @@ impl Inspector {
                 .id(id)
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .rounded_sm()
                 .text_sm()
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x293a31)))
+                .hover(|s| s.bg(rgb(HOVER)))
                 .child(label)
         };
         let cancel = || {
@@ -229,8 +229,7 @@ impl Inspector {
                         .gap_2()
                         .child(
                             button("session-rename-save", "Save", true)
-                                .border_color(rgb(ACCENT))
-                                .text_color(rgb(ACCENT))
+                                .map(theme::on)
                                 .on_click(
                                     cx.listener(|v, _, window, cx| v.save_rename(window, cx)),
                                 ),

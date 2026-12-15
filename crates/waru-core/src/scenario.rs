@@ -1,13 +1,13 @@
-//! Platform-neutral scenarios in the QA Gherkin standard (`.id.feature`).
+//! Platform-neutral scenarios in the QA Gherkin standard (`.feature`).
 //!
 //! A scenario is a list of [`Step`]s. Every step has exactly one sentence in the
 //! step vocabulary ([`Step::sentence`]) and every sentence in the vocabulary parses
 //! back to the same step ([`Step::parse`]). Recordings are turned into steps
-//! ([`Scenario::from_session`]); the saved `.id.feature` file, possibly edited by QA,
+//! ([`Scenario::from_session`]); the saved `.feature` file, possibly edited by QA,
 //! is parsed back and replayed by [`crate::replay`] on any platform driver.
 //!
 //! Elements are found only by what a user or a screen reader perceives: the text on
-//! screen (`teks "…"`) or the accessibility label (`"…"`: Android content-desc, web
+//! screen (`text "…"`) or the accessibility label (`"…"`: Android content-desc, web
 //! aria-label, iOS accessibilityLabel). Platform ids live in the `apps` bindings of
 //! `scenario.json`, never in the readable steps.
 use crate::session::{ElementCandidate, ManualSession, RecordedAction};
@@ -15,143 +15,10 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 
-/// Language of a feature file: its Gherkin keywords and step sentences.
-/// English is the base; Indonesian is the other built-in language. The parser
-/// reads both in any file; writers use the file's language.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Lang {
-    #[default]
-    En,
-    Id,
-}
-impl Lang {
-    pub const ALL: [Self; 2] = [Self::En, Self::Id];
-    /// Gherkin `# language:` code.
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::En => "en",
-            Self::Id => "id",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::En => "English",
-            Self::Id => "Bahasa Indonesia",
-        }
-    }
-    pub fn from_code(code: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|l| l.code().eq_ignore_ascii_case(code.trim()))
-    }
-    /// Files and settings written before English existed are Indonesian.
-    pub fn legacy() -> Self {
-        Self::Id
-    }
-    /// The language a feature file is written in: its `# language:` line, else
-    /// its first section keyword; Indonesian for older files with neither.
-    pub fn detect(text: &str) -> Self {
-        for line in text.lines().map(str::trim) {
-            if let Some(comment) = line.strip_prefix('#') {
-                if let Some(lang) = comment
-                    .trim()
-                    .strip_prefix("language:")
-                    .and_then(Self::from_code)
-                {
-                    return lang;
-                }
-            } else if let Some((_, _, lang)) = section(line) {
-                return lang;
-            }
-        }
-        Self::legacy()
-    }
-    pub(crate) fn keywords(self) -> &'static Keywords {
-        match self {
-            Self::En => &EN_KEYWORDS,
-            Self::Id => &ID_KEYWORDS,
-        }
-    }
-    /// `en` or `id` text, for messages and notes written into files.
-    pub(crate) fn pick(self, en: &'static str, id: &'static str) -> &'static str {
-        match self {
-            Self::En => en,
-            Self::Id => id,
-        }
-    }
-    fn pick_owned(self, en: &str, id: &str) -> String {
-        match self {
-            Self::En => en.into(),
-            Self::Id => id.into(),
-        }
-    }
-}
-/// Gherkin keywords of one language.
-pub(crate) struct Keywords {
-    pub feature: &'static str,
-    pub background: &'static str,
-    pub scenario: &'static str,
-    pub given: &'static str,
-    pub when: &'static str,
-    pub then: &'static str,
-    pub and: &'static str,
-}
-static EN_KEYWORDS: Keywords = Keywords {
-    feature: "Feature",
-    background: "Background",
-    scenario: "Scenario",
-    given: "Given",
-    when: "When",
-    then: "Then",
-    and: "And",
-};
-static ID_KEYWORDS: Keywords = Keywords {
-    feature: "Fitur",
-    background: "Latar",
-    scenario: "Skenario",
-    given: "Diasumsikan",
-    when: "Ketika",
-    then: "Maka",
-    and: "Dan",
-};
-/// A section header, in either language.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Section {
-    Feature,
-    Background,
-    Scenario,
-}
-/// `Feature: Login` → (Feature, "Login", En); `Fitur: Login` → (…, Id).
-pub(crate) fn section(line: &str) -> Option<(Section, &str, Lang)> {
-    for lang in Lang::ALL {
-        let k = lang.keywords();
-        for (section, word) in [
-            (Section::Feature, k.feature),
-            (Section::Background, k.background),
-            (Section::Scenario, k.scenario),
-        ] {
-            if let Some(rest) = line.strip_prefix(word).and_then(|r| r.strip_prefix(':')) {
-                return Some((section, rest.trim(), lang));
-            }
-        }
-    }
-    None
-}
-/// A step line in either language: the sentence after its keyword.
-pub(crate) fn step_sentence(line: &str) -> Option<&str> {
-    static KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-            r"^(?:Diasumsikan|Dengan|Ketika|Maka|Dan|Tapi|Given|When|Then|And|But|\*)\s+(.*)$",
-        )
-        .unwrap()
-    });
-    KEYWORD.captures(line).map(|c| c.get(1).unwrap().as_str())
-}
-/// Description lines that would read as a keyword are written as list items.
-static RESERVED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:Diasumsikan|Dengan|Ketika|Maka|Dan|Tapi|Skenario|Fitur|Latar|Dasar|Contoh|Setelah|Given|When|Then|And|But|Scenario|Feature|Background|Examples|Rule|\*|#|@)").unwrap()
-});
+pub use crate::lang::Lang;
+/// A scenario recording's feature file, next to `session.json`.
+pub const RECORDING_FEATURE: &str = "scenario.feature";
+pub(crate) use crate::lang::{Section, section, step_sentence};
 
 /// How a quoted value identifies an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,20 +77,10 @@ impl Selector {
     }
     /// The element as written in English steps (`text "Login"`).
     pub fn phrase(&self) -> String {
-        self.phrase_in(Lang::En)
+        self.phrase_in(Lang::EN)
     }
     pub fn phrase_in(&self, lang: Lang) -> String {
-        let v = &self.value;
-        match (self.by, lang) {
-            (Match::Text, Lang::En) => format!("text \"{v}\""),
-            (Match::Text, Lang::Id) => format!("teks \"{v}\""),
-            (Match::TextContains, Lang::En) => format!("an element containing text \"{v}\""),
-            (Match::TextContains, Lang::Id) => format!("elemen yang mengandung teks \"{v}\""),
-            (Match::Label, _) => format!("\"{v}\""),
-            (Match::LabelContains, Lang::En) => format!("an element containing \"{v}\""),
-            (Match::LabelContains, Lang::Id) => format!("elemen yang mengandung \"{v}\""),
-            (Match::Tab, _) => format!("tab \"{v}\""),
-        }
+        lang.phrase(self)
     }
     /// Whether an element with this visible text and accessibility label matches.
     pub fn matches(&self, text: &str, label: &str) -> bool {
@@ -320,28 +177,6 @@ pub enum Direction {
     Right,
 }
 impl Direction {
-    fn word(self, lang: Lang) -> &'static str {
-        match (self, lang) {
-            (Self::Up, Lang::En) => "up",
-            (Self::Down, Lang::En) => "down",
-            (Self::Left, Lang::En) => "left",
-            (Self::Right, Lang::En) => "right",
-            (Self::Up, Lang::Id) => "atas",
-            (Self::Down, Lang::Id) => "bawah",
-            (Self::Left, Lang::Id) => "kiri",
-            (Self::Right, Lang::Id) => "kanan",
-        }
-    }
-    /// A direction word in either language.
-    fn from_word(word: &str) -> Option<Self> {
-        Some(match word {
-            "atas" | "up" => Self::Up,
-            "bawah" | "down" => Self::Down,
-            "kiri" | "left" => Self::Left,
-            "kanan" | "right" => Self::Right,
-            _ => return None,
-        })
-    }
     pub fn opposite(self) -> Self {
         match self {
             Self::Up => Self::Down,
@@ -423,393 +258,22 @@ pub enum Step {
     },
 }
 
-fn target(c: &regex::Captures) -> Option<Selector> {
-    named_target(c, "by", "v")
-}
-/// The words before the quote decide the search, as in the Apps Gherkin Standard:
-/// `containing text` / `mengandung teks` → text contains, `text` / `teks` → text,
-/// `containing` / `mengandung` → label contains, nothing → label.
-fn named_target(c: &regex::Captures, by: &str, value: &str) -> Option<Selector> {
-    let words = c.name(by).map_or("", |m| m.as_str());
-    Some(Selector {
-        by: if words.contains("mengandung teks") || words.contains("containing text") {
-            Match::TextContains
-        } else if words.contains("mengandung") || words.contains("containing") {
-            Match::LabelContains
-        } else if words.contains("teks") || words.contains("text") {
-            Match::Text
-        } else if words.trim_start_matches("the ").starts_with("tab") {
-            Match::Tab
-        } else {
-            Match::Label
-        },
-        value: c.name(value)?.as_str().to_string(),
-    })
-}
-type Rule = (Regex, fn(&regex::Captures) -> Option<Step>);
-/// English step sentences: `the user taps text "Login"`, `text "Home" is visible`.
-static EN_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    const BY: &str = r"(?:an? )?(?:element )?containing text |(?:an? )?(?:element )?containing |(?:with )?(?:the )?text |(?:the )?tab ";
-    let t = |by: &str, v: &str| format!(r#"(?P<{by}>{BY})?"(?P<{v}>[^"]*)""#);
-    let target_phrase = t("by", "v");
-    let anchor_phrase = t("aby", "av");
-    #[allow(non_snake_case)]
-    let T = target_phrase.as_str();
-    // Element kinds QA may name before the target (`the button`, `menu`); they do
-    // not change the search.
-    const KIND: &str = r"(?:[a-z-]+ )*?";
-    let rule = |pattern: String| Regex::new(&format!("^{pattern}$")).expect("valid step rule");
-    vec![
-        (
-            rule(r#"(?P<a>the user .*) if (?P<t>.*") appears"#.into()),
-            |c| {
-                let Step::Visible { target: trigger } =
-                    Step::parse(&format!("{} is visible", &c["t"]))
-                else {
-                    return None;
-                };
-                let then = Step::parse(&c["a"]);
-                matches!(
-                    then,
-                    Step::Tap { .. } | Step::TapPoint { .. } | Step::PressBack
-                )
-                .then(|| Step::Optional {
-                    trigger,
-                    then: Box::new(then),
-                })
-            },
-        ),
-        (
-            rule(r#"the user taps (?:the )?position "(?P<x>\d+)%, (?P<y>\d+)%""#.into()),
-            |c| {
-                Some(Step::TapPoint {
-                    x: c["x"].parse::<f32>().ok()? / 100.,
-                    y: c["y"].parse::<f32>().ok()? / 100.,
-                })
-            },
-        ),
-        (
-            rule(r#"the user opens (?:the )?app "(?P<v>[^"]*)""#.into()),
-            |c| Some(Step::OpenApp { app: c["v"].into() }),
-        ),
-        (rule(format!("the user taps {KIND}{T}(?: on .*)?")), |c| {
-            Some(Step::Tap { target: target(c)? })
-        }),
-        (rule(format!("the user long[- ]presses {KIND}{T}")), |c| {
-            Some(Step::LongPress { target: target(c)? })
-        }),
-        (rule(format!("the user scrolls to {KIND}{T}")), |c| {
-            Some(Step::ScrollTo {
-                direction: None,
-                anchor: None,
-                target: target(c)?,
-            })
-        }),
-        (
-            rule(format!(
-                r#"the user swipes "(?P<d>[^"]*)"(?: on {KIND}{anchor_phrase})? to find {KIND}{T}"#
-            )),
-            |c| {
-                Some(Step::ScrollTo {
-                    direction: Some(Direction::from_word(&c["d"])?),
-                    anchor: c.name("av").and_then(|_| named_target(c, "aby", "av")),
-                    target: target(c)?,
-                })
-            },
-        ),
-        (
-            rule(r#"the user swipes the screen "(?P<v>[^"]*)""#.into()),
-            |c| {
-                Some(Step::Swipe {
-                    direction: Direction::from_word(&c["v"])?,
-                })
-            },
-        ),
-        (
-            rule(format!(
-                r#"the user enters "(?P<value>[^"]*)" into {KIND}{T}"#
-            )),
-            |c| {
-                Some(Step::EnterText {
-                    target: Some(target(c)?),
-                    value: c["value"].into(),
-                })
-            },
-        ),
-        (rule(r#"the user types "(?P<value>[^"]*)""#.into()), |c| {
-            Some(Step::EnterText {
-                target: None,
-                value: c["value"].into(),
-            })
-        }),
-        (rule("the user presses the back button".into()), |_| {
-            Some(Step::PressBack)
-        }),
-        (rule("the user presses the home button".into()), |_| {
-            Some(Step::PressHome)
-        }),
-        (rule(format!("{KIND}{T} is visible")), |c| {
-            Some(Step::Visible { target: target(c)? })
-        }),
-        // "Then the page "Classroom" is shown": the page shows its title.
-        (
-            rule(r#"(?:the )?page (?:list )?"(?P<v>[^"]*)" is shown"#.into()),
-            |c| {
-                Some(Step::Visible {
-                    target: Selector::text(&c["v"]),
-                })
-            },
-        ),
-    ]
-});
-/// Indonesian step sentences: `pengguna tap teks "Masuk"`, `teks "Beranda" terlihat`.
-static ID_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    // A target phrase: optional identifier, then one quoted value.
-    const BY: &str = r"(?:elemen )?(?:yang )?mengandung teks |(?:elemen )?(?:yang )?mengandung |(?:dengan )?teks |tab ";
-    let t = |by: &str, v: &str| format!(r#"(?P<{by}>{BY})?"(?P<{v}>[^"]*)""#);
-    let target_phrase = t("by", "v");
-    let anchor_phrase = t("aby", "av");
-    #[allow(non_snake_case)]
-    let T = target_phrase.as_str();
-    // Element kinds QA may name before the target (`menu navbar`, `tombol`,
-    // `halaman`, `fitur` …); they do not change the search.
-    const KIND: &str = r"(?:[a-z-]+ )*?";
-    let rule = |pattern: String| Regex::new(&format!("^{pattern}$")).expect("valid step rule");
-    vec![
-        // An optional popup step, before the plain action it wraps.
-        (
-            rule(r#"(?P<a>pengguna .*) jika (?P<t>.*") muncul"#.into()),
-            |c| {
-                let Step::Visible { target: trigger } =
-                    Step::parse(&format!("{} terlihat", &c["t"]))
-                else {
-                    return None;
-                };
-                let then = Step::parse(&c["a"]);
-                matches!(
-                    then,
-                    Step::Tap { .. } | Step::TapPoint { .. } | Step::PressBack
-                )
-                .then(|| Step::Optional {
-                    trigger,
-                    then: Box::new(then),
-                })
-            },
-        ),
-        // Before `tap`: "posisi" would read as an element kind.
-        (
-            rule(r#"pengguna tap posisi "(?P<x>\d+)%, (?P<y>\d+)%""#.into()),
-            |c| {
-                Some(Step::TapPoint {
-                    x: c["x"].parse::<f32>().ok()? / 100.,
-                    y: c["y"].parse::<f32>().ok()? / 100.,
-                })
-            },
-        ),
-        (
-            rule(r#"pengguna membuka aplikasi "(?P<v>[^"]*)""#.into()),
-            |c| Some(Step::OpenApp { app: c["v"].into() }),
-        ),
-        (rule(format!("pengguna tap {KIND}{T}(?: pada .*)?")), |c| {
-            Some(Step::Tap { target: target(c)? })
-        }),
-        (rule(format!("pengguna tekan lama {KIND}{T}")), |c| {
-            Some(Step::LongPress { target: target(c)? })
-        }),
-        (
-            rule(format!("pengguna scroll sampai menemukan {KIND}{T}")),
-            |c| {
-                Some(Step::ScrollTo {
-                    direction: None,
-                    anchor: None,
-                    target: target(c)?,
-                })
-            },
-        ),
-        (
-            rule(format!(
-                r#"pengguna swipe ke "(?P<d>[^"]*)"(?: pada {KIND}{anchor_phrase})? untuk mencari {KIND}{T}"#
-            )),
-            |c| {
-                Some(Step::ScrollTo {
-                    direction: Some(Direction::from_word(&c["d"])?),
-                    anchor: c.name("av").and_then(|_| named_target(c, "aby", "av")),
-                    target: target(c)?,
-                })
-            },
-        ),
-        (
-            rule(r#"pengguna geser layar ke "(?P<v>[^"]*)""#.into()),
-            |c| {
-                Some(Step::Swipe {
-                    direction: Direction::from_word(&c["v"])?,
-                })
-            },
-        ),
-        (
-            rule(format!(
-                r#"pengguna isi {KIND}{T} dengan teks "(?P<value>[^"]*)""#
-            )),
-            |c| {
-                Some(Step::EnterText {
-                    target: Some(target(c)?),
-                    value: c["value"].into(),
-                })
-            },
-        ),
-        (
-            rule(r#"pengguna ketik teks "(?P<value>[^"]*)""#.into()),
-            |c| {
-                Some(Step::EnterText {
-                    target: None,
-                    value: c["value"].into(),
-                })
-            },
-        ),
-        (rule("pengguna menekan tombol kembali".into()), |_| {
-            Some(Step::PressBack)
-        }),
-        (rule("pengguna menekan tombol home".into()), |_| {
-            Some(Step::PressHome)
-        }),
-        (rule(format!("{KIND}{T} terlihat")), |c| {
-            Some(Step::Visible { target: target(c)? })
-        }),
-        // "Maka halaman "Explore" tampil": the page shows its title.
-        (
-            rule(r#"halaman (?:list )?"(?P<v>[^"]*)" tampil"#.into()),
-            |c| {
-                Some(Step::Visible {
-                    target: Selector::text(&c["v"]),
-                })
-            },
-        ),
-    ]
-});
-
 impl Step {
     /// The step's English sentence, without its Gherkin keyword.
     pub fn sentence(&self) -> String {
-        self.sentence_in(Lang::En)
+        self.sentence_in(Lang::EN)
     }
     /// The step's sentence in `lang`, without its Gherkin keyword.
     pub fn sentence_in(&self, lang: Lang) -> String {
-        match lang {
-            Lang::En => self.english(),
-            Lang::Id => self.indonesian(),
-        }
+        lang.sentence(self)
     }
-    fn english(&self) -> String {
-        let l = Lang::En;
-        match self {
-            Self::OpenApp { app } => format!("the user opens the app \"{app}\""),
-            Self::Tap { target } => format!("the user taps {}", target.phrase_in(l)),
-            Self::LongPress { target } => {
-                format!("the user long-presses {}", target.phrase_in(l))
-            }
-            Self::ScrollTo {
-                direction: None,
-                target,
-                ..
-            } => format!("the user scrolls to {}", target.phrase_in(l)),
-            Self::ScrollTo {
-                direction: Some(d),
-                anchor,
-                target,
-            } => format!(
-                "the user swipes \"{}\"{} to find {}",
-                d.word(l),
-                anchor
-                    .as_ref()
-                    .map(|a| format!(" on {}", a.phrase_in(l)))
-                    .unwrap_or_default(),
-                target.phrase_in(l)
-            ),
-            Self::Swipe { direction } => {
-                format!("the user swipes the screen \"{}\"", direction.word(l))
-            }
-            Self::EnterText {
-                target: Some(t),
-                value,
-            } => format!("the user enters \"{value}\" into {}", t.phrase_in(l)),
-            Self::EnterText {
-                target: None,
-                value,
-            } => format!("the user types \"{value}\""),
-            Self::PressBack => "the user presses the back button".into(),
-            Self::PressHome => "the user presses the home button".into(),
-            Self::Visible { target } => format!("{} is visible", target.phrase_in(l)),
-            Self::TapPoint { x, y } => {
-                format!(
-                    "the user taps position \"{:.0}%, {:.0}%\"",
-                    x * 100.,
-                    y * 100.
-                )
-            }
-            Self::Optional { trigger, then } => {
-                format!("{} if {} appears", then.english(), trigger.phrase_in(l))
-            }
-            Self::Unsupported { sentence } => sentence.clone(),
-        }
-    }
-    fn indonesian(&self) -> String {
-        let l = Lang::Id;
-        match self {
-            Self::OpenApp { app } => format!("pengguna membuka aplikasi \"{app}\""),
-            Self::Tap { target } => format!("pengguna tap {}", target.phrase_in(l)),
-            Self::LongPress { target } => format!("pengguna tekan lama {}", target.phrase_in(l)),
-            Self::ScrollTo {
-                direction: None,
-                target,
-                ..
-            } => format!("pengguna scroll sampai menemukan {}", target.phrase_in(l)),
-            Self::ScrollTo {
-                direction: Some(d),
-                anchor,
-                target,
-            } => format!(
-                "pengguna swipe ke \"{}\"{} untuk mencari {}",
-                d.word(l),
-                anchor
-                    .as_ref()
-                    .map(|a| format!(" pada {}", a.phrase_in(l)))
-                    .unwrap_or_default(),
-                target.phrase_in(l)
-            ),
-            Self::Swipe { direction } => {
-                format!("pengguna geser layar ke \"{}\"", direction.word(l))
-            }
-            Self::EnterText {
-                target: Some(t),
-                value,
-            } => format!("pengguna isi {} dengan teks \"{value}\"", t.phrase_in(l)),
-            Self::EnterText {
-                target: None,
-                value,
-            } => format!("pengguna ketik teks \"{value}\""),
-            Self::PressBack => "pengguna menekan tombol kembali".into(),
-            Self::PressHome => "pengguna menekan tombol home".into(),
-            Self::Visible { target } => format!("{} terlihat", target.phrase_in(l)),
-            Self::TapPoint { x, y } => {
-                format!("pengguna tap posisi \"{:.0}%, {:.0}%\"", x * 100., y * 100.)
-            }
-            Self::Optional { trigger, then } => {
-                format!("{} jika {} muncul", then.indonesian(), trigger.phrase_in(l))
-            }
-            Self::Unsupported { sentence } => sentence.clone(),
-        }
-    }
-    /// Parses a sentence (keyword already removed). Unknown sentences become
-    /// [`Step::Unsupported`] instead of guessing.
+    /// Parses a sentence in any language (keyword already removed). Unknown
+    /// sentences become [`Step::Unsupported`] instead of guessing.
     pub fn parse(sentence: &str) -> Self {
         let sentence = sentence.trim();
-        EN_RULES
-            .iter()
-            .chain(ID_RULES.iter())
-            .find_map(|(re, build)| re.captures(sentence).and_then(|c| build(&c)))
-            .unwrap_or_else(|| Self::Unsupported {
-                sentence: sentence.into(),
-            })
+        crate::lang::parse_step(sentence).unwrap_or_else(|| Self::Unsupported {
+            sentence: sentence.into(),
+        })
     }
     fn is_precondition(&self) -> bool {
         matches!(self, Self::OpenApp { .. })
@@ -818,29 +282,17 @@ impl Step {
         matches!(self, Self::Visible { .. })
     }
     fn review_note(&self, lang: Lang) -> Option<&'static str> {
-        Some(match self {
-            Self::TapPoint { .. } => lang.pick(
-                "Review: this element has no text or accessibility label; the position is relative to the screen.",
-                "Perlu review: elemen ini tidak punya teks atau label aksesibilitas; posisinya relatif terhadap layar.",
-            ),
-            Self::Swipe { .. } => lang.pick(
-                "Review: a screen swipe without a target element; swipe to find an element instead where possible.",
-                "Perlu review: geser layar tanpa elemen tujuan; ganti dengan scroll sampai menemukan elemen bila bisa.",
-            ),
+        Some(lang.msg(match self {
+            Self::TapPoint { .. } => "review_tap_point",
+            Self::Swipe { .. } => "review_swipe",
             Self::ScrollTo {
                 direction: Some(_),
                 anchor: None,
                 ..
-            } => lang.pick(
-                "Review: add on text \"…\" (text visible in the swiped area) if the automation needs an area.",
-                "Perlu review: tambahkan pada teks \"…\" (teks yang terlihat di area yang digeser) bila automation-nya butuh area.",
-            ),
-            Self::Unsupported { .. } => lang.pick(
-                "No mapping for this sentence yet.",
-                "Belum ada mapping untuk kalimat ini.",
-            ),
+            } => "review_swipe_anchor",
+            Self::Unsupported { .. } => "review_unsupported",
             _ => return None,
-        })
+        }))
     }
 }
 
@@ -870,15 +322,20 @@ pub struct Scenario {
     /// Popups handled whenever they appear (`Background:` / `Latar:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub popups: Vec<PopupRule>,
-    /// Language the scenario is written and reported in.
-    #[serde(default = "Lang::legacy")]
-    pub lang: Lang,
 }
 impl Scenario {
     /// What a run of this scenario depends on: its steps, popup rules and app
     /// ids (not its titles). Stored with each run, so a later edit shows the
-    /// run as outdated. Stable across builds (FNV-1a, 64 bit).
+    /// run as outdated. Stable across builds (FNV-1a, 64 bit), and the same in
+    /// every language: steps are fed as their English sentences.
     pub fn fingerprint(&self) -> String {
+        self.fingerprint_in(Lang::EN)
+    }
+    /// The fingerprint runs stored before English became the base language.
+    pub fn legacy_fingerprint(&self) -> String {
+        self.fingerprint_in(Lang::ID)
+    }
+    fn fingerprint_in(&self, lang: Lang) -> String {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let mut feed = |text: &str| {
             for byte in text.bytes().chain([0u8]) {
@@ -886,14 +343,12 @@ impl Scenario {
                 hash = hash.wrapping_mul(0x0100_0000_01b3);
             }
         };
-        // One canonical form whatever the file's language (Indonesian, the form
-        // older runs were stored with), so translating a file keeps its results.
         for step in &self.steps {
-            feed(&step.sentence_in(Lang::Id));
+            feed(&step.sentence_in(lang));
         }
         feed("--popups");
         for rule in &self.popups {
-            feed(&rule.sentence_in(Lang::Id));
+            feed(&rule.sentence_in(lang));
         }
         feed("--apps");
         for (name, binding) in &self.apps {
@@ -908,7 +363,7 @@ impl Scenario {
 
 /// A popup that may appear at any moment (login prompt, rating dialog, promo):
 /// whenever `trigger` is visible, the runner performs `action` and carries on.
-/// Written under `Latar:` as `setiap kali muncul <trigger>, <action>`.
+/// Written under `Background:` as `whenever <trigger> appears, <action>`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PopupRule {
     pub trigger: Selector,
@@ -918,45 +373,15 @@ pub struct PopupRule {
 impl PopupRule {
     /// The rule's English sentence.
     pub fn sentence(&self) -> String {
-        self.sentence_in(Lang::En)
+        self.sentence_in(Lang::EN)
     }
     pub fn sentence_in(&self, lang: Lang) -> String {
-        match lang {
-            Lang::En => format!(
-                "whenever {} appears, {}",
-                self.trigger.phrase_in(lang),
-                self.action.sentence_in(lang)
-            ),
-            Lang::Id => format!(
-                "setiap kali muncul {}, {}",
-                self.trigger.phrase_in(lang),
-                self.action.sentence_in(lang)
-            ),
-        }
+        lang.popup_sentence(&self.trigger, &self.action)
     }
-    /// Parses the sentence (either language) without its Gherkin keyword.
+    /// Parses the sentence (any language) without its Gherkin keyword.
     pub fn parse(sentence: &str) -> Option<Self> {
-        static EN: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r#"^whenever (?P<t>.*?") appears, (?P<a>the user .*)$"#).unwrap()
-        });
-        static ID: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r#"^setiap kali muncul (?P<t>.*?"), (?P<a>pengguna .*)$"#).unwrap()
-        });
-        let sentence = sentence.trim();
-        let (c, visible) = match EN.captures(sentence) {
-            Some(c) => (c, "is visible"),
-            None => (ID.captures(sentence)?, "terlihat"),
-        };
-        let Step::Visible { target: trigger } = Step::parse(&format!("{} {visible}", &c["t"]))
-        else {
-            return None;
-        };
-        let action = Step::parse(&c["a"]);
-        matches!(
-            action,
-            Step::Tap { .. } | Step::TapPoint { .. } | Step::PressBack
-        )
-        .then_some(Self { trigger, action })
+        let (trigger, action) = crate::lang::parse_popup(sentence.trim())?;
+        Some(Self { trigger, action })
     }
 }
 
@@ -984,7 +409,8 @@ pub struct FeatureDraft {
     pub title: String,
     pub popups: Vec<String>,
     pub steps: Vec<String>,
-    /// Keywords and notes are written in this language.
+    /// The language rows are written in: English in files, the chosen
+    /// language in the editor. Every language is read.
     pub lang: Lang,
 }
 /// How a draft row reads for the runner.
@@ -1005,8 +431,32 @@ impl RowCheck {
         }
     }
 }
+/// A step sentence in `lang`; a sentence no language knows is kept as written.
+pub fn translate_step(sentence: &str, lang: Lang) -> String {
+    match Step::parse(sentence) {
+        Step::Unsupported { .. } => sentence.trim().to_string(),
+        step => step.sentence_in(lang),
+    }
+}
+/// A popup rule sentence in `lang`; an unknown one is kept as written.
+pub fn translate_popup(sentence: &str, lang: Lang) -> String {
+    PopupRule::parse(sentence).map_or_else(|| sentence.trim().to_string(), |r| r.sentence_in(lang))
+}
 impl FeatureDraft {
-    /// Reads the first scenario of a feature file (either language), keeping
+    /// The same draft with its rows in `lang` (English to save it).
+    pub fn translated(&self, lang: Lang) -> Self {
+        Self {
+            popups: self
+                .popups
+                .iter()
+                .map(|s| translate_popup(s, lang))
+                .collect(),
+            steps: self.steps.iter().map(|s| translate_step(s, lang)).collect(),
+            lang,
+            ..self.clone()
+        }
+    }
+    /// Reads the first scenario of a feature file (any language), keeping
     /// unrecognised sentences.
     pub fn parse(text: &str) -> Self {
         let mut draft = Self {
@@ -1050,16 +500,13 @@ impl FeatureDraft {
             .enumerate()
             .map(|(i, s)| {
                 let k = self.lang.keywords();
-                let keyword = if i == 0 { k.given } else { k.and };
+                let keyword = if i == 0 { k.given() } else { k.and() };
                 if PopupRule::parse(s).is_some() {
                     RowCheck::Ok { keyword }
                 } else {
                     RowCheck::Problem {
                         keyword,
-                        message: self.lang.pick(
-                            "Popup rule not recognised: whenever \"…\" appears, the user taps \"…\" (or presses the back button)",
-                            "Aturan popup tidak dikenali: setiap kali muncul \"…\", pengguna tap \"…\" (atau menekan tombol kembali)",
-                        ),
+                        message: self.lang.msg("popup_not_recognised"),
                     }
                 }
             })
@@ -1081,24 +528,21 @@ impl FeatureDraft {
                 };
                 let k = self.lang.keywords();
                 let keyword = match (previous == Some(kind), kind) {
-                    (true, _) => k.and,
-                    (false, 0) => k.given,
-                    (false, 1) => k.when,
-                    (false, _) => k.then,
+                    (true, _) => k.and(),
+                    (false, 0) => k.given(),
+                    (false, 1) => k.when(),
+                    (false, _) => k.then(),
                 };
                 previous = Some(kind);
                 if s.trim().is_empty() {
                     RowCheck::Problem {
                         keyword,
-                        message: self.lang.pick("Empty step", "Langkah kosong"),
+                        message: self.lang.msg("empty_step"),
                     }
                 } else if let Step::Unsupported { .. } = step {
                     RowCheck::Problem {
                         keyword,
-                        message: self.lang.pick(
-                            "Sentence not recognised; the run will fail at this step",
-                            "Kalimat tidak dikenali; runner akan gagal di langkah ini",
-                        ),
+                        message: self.lang.msg("sentence_not_recognised"),
                     }
                 } else {
                     RowCheck::Ok { keyword }
@@ -1109,15 +553,9 @@ impl FeatureDraft {
     /// Problems that stop the draft from being saved as a runnable scenario.
     pub fn blocking_problem(&self) -> Option<&'static str> {
         if self.title.trim().is_empty() {
-            Some(
-                self.lang
-                    .pick("Scenario title is required", "Judul skenario wajib diisi"),
-            )
+            Some(self.lang.msg("title_required"))
         } else if self.steps.iter().all(|s| s.trim().is_empty()) {
-            Some(
-                self.lang
-                    .pick("Scenario has no steps", "Skenario belum punya langkah"),
-            )
+            Some(self.lang.msg("no_steps"))
         } else {
             None
         }
@@ -1128,18 +566,15 @@ impl FeatureDraft {
         let mut out = format!(
             "# language: {}\n# {}\n{}: {}\n",
             self.lang.code(),
-            self.lang.pick(
-                "Written by waru. from a recording. Review it before use; replay it with Run in waru.",
-                "Dibuat oleh waru dari rekaman. Tinjau sebelum dipakai; jalankan ulang dengan Run scenario di waru.",
-            ),
-            k.feature,
+            self.lang.msg("file_recorded"),
+            k.feature(),
             single_line(&self.feature)
         );
         push_description(&mut out, &self.description);
         push_popups(&mut out, &self.popups, self.lang);
         out.push_str(&format!(
             "\n  {}: {}\n",
-            k.scenario,
+            k.scenario(),
             single_line(self.title.trim())
         ));
         push_steps(&mut out, &self.steps, self.lang);
@@ -1154,7 +589,7 @@ pub(crate) fn push_description(out: &mut String, description: &[String]) {
         if line.is_empty() {
             continue;
         }
-        if RESERVED.is_match(&line) {
+        if crate::lang::reserved(&line) {
             out.push_str(&format!("  - {line}\n"));
         } else {
             out.push_str(&format!("  {line}\n"));
@@ -1168,14 +603,11 @@ pub(crate) fn push_popups(out: &mut String, popups: &[String], lang: Lang) {
         let k = lang.keywords();
         out.push_str(&format!(
             "\n  # {}\n  {}:\n",
-            lang.pick(
-                "Popups that may appear at any time; the runner closes them whenever they show.",
-                "Popup yang bisa muncul kapan saja; runner menutupnya setiap kali terlihat.",
-            ),
-            k.background
+            lang.msg("popups_comment"),
+            k.background()
         ));
         for (i, rule) in popups.iter().enumerate() {
-            let keyword = if i == 0 { k.given } else { k.and };
+            let keyword = if i == 0 { k.given() } else { k.and() };
             out.push_str(&format!("    {keyword} {}\n", single_line(rule.trim())));
         }
     }
@@ -1394,50 +826,35 @@ impl Scenario {
             steps,
             apps,
             popups: Vec::new(),
-            lang: Lang::default(),
         }
     }
 
-    /// The scenario in the QA Gherkin standard, in its language: `Given` for
-    /// preconditions, `When` for the first action, `Then` for the first expected
-    /// result, `And` for each following step of the same kind.
+    /// The scenario as a feature file, in English (the language on disk):
+    /// `Given` for preconditions, `When` for the first action, `Then` for the
+    /// first expected result, `And` for each following step of the same kind.
     pub fn gherkin(&self) -> String {
+        self.gherkin_in(Lang::EN)
+    }
+    /// The scenario's feature text in `lang`, to read or copy.
+    pub fn gherkin_in(&self, lang: Lang) -> String {
         let draft = FeatureDraft {
             feature: self.feature.clone(),
             description: self.description.clone(),
             title: self.title.clone(),
-            popups: self
-                .popups
-                .iter()
-                .map(|r| r.sentence_in(self.lang))
-                .collect(),
-            steps: self
-                .steps
-                .iter()
-                .map(|s| s.sentence_in(self.lang))
-                .collect(),
-            lang: self.lang,
+            popups: self.popups.iter().map(|r| r.sentence_in(lang)).collect(),
+            steps: self.steps.iter().map(|s| s.sentence_in(lang)).collect(),
+            lang,
         };
         let mut out = draft.compose();
         if self.steps.is_empty() {
-            out.push_str(&format!(
-                "    # {}\n",
-                self.lang
-                    .pick("No steps recorded yet.", "Belum ada langkah yang terekam.")
-            ));
+            out.push_str(&format!("    # {}\n", lang.msg("no_steps_recorded")));
         } else if !self.steps.iter().any(Step::is_outcome) {
-            out.push_str(&format!(
-                "    # {}\n",
-                self.lang.pick(
-                    "Add an expected result, for example: Then text \"…\" is visible",
-                    "Tambahkan hasil yang diharapkan, misalnya: Maka teks \"…\" terlihat",
-                )
-            ));
+            out.push_str(&format!("    # {}\n", lang.msg("add_expected_result")));
         }
         out
     }
 
-    /// Reads the first scenario of a feature file (either language). App bindings
+    /// Reads the first scenario of a feature file (any language). App bindings
     /// are not part of the readable file; merge them from `scenario.json`.
     pub fn parse_feature(text: &str) -> Self {
         let mut scenario = Self {
@@ -1448,7 +865,6 @@ impl Scenario {
             steps: vec![],
             apps: BTreeMap::new(),
             popups: vec![],
-            lang: Lang::detect(text),
         };
         let mut in_scenario = false;
         let mut in_background = false;
@@ -1481,15 +897,15 @@ impl Scenario {
         }
         scenario
     }
-    /// Problems in an edited `.id.feature`, per line (1-based; 0 = whole file), that
+    /// Problems in an edited `.feature`, per line (1-based; 0 = whole file), that
     /// would make a replay skip or fail a step. Uses the same rules as `parse_feature`.
     pub fn check_feature(text: &str) -> Vec<FeatureProblem> {
         let lang = Lang::detect(text);
         let mut problems = Vec::new();
-        let mut problem = |line: usize, en: &str, id: &str| {
+        let mut problem = |line: usize, key: &str| {
             problems.push(FeatureProblem {
                 line,
-                message: lang.pick_owned(en, id),
+                message: lang.msg(key).into(),
             })
         };
         let (mut scenarios, mut steps, mut feature, mut background) = (0, 0, false, false);
@@ -1505,67 +921,58 @@ impl Scenario {
                     background = false;
                     scenarios += 1;
                     if scenarios == 2 {
-                        problem(
-                            line_no,
-                            "Only the first Scenario is run",
-                            "Hanya Skenario pertama yang dijalankan",
-                        );
+                        problem(line_no, "only_first_scenario");
                     }
                 }
                 None if background => {
                     if step_sentence(line).and_then(PopupRule::parse).is_none() {
-                        problem(
-                            line_no,
-                            "Popup rule not recognised: write whenever \"…\" appears, the user taps \"…\" (or presses the back button)",
-                            "Aturan popup tidak dikenali: tulis setiap kali muncul \"…\", pengguna tap \"…\" (atau menekan tombol kembali)",
-                        );
+                        problem(line_no, "popup_not_recognised");
                     }
                 }
                 None if scenarios == 0 => {
                     if !feature {
-                        problem(
-                            line_no,
-                            "Text before Feature: is ignored",
-                            "Teks sebelum Fitur: diabaikan",
-                        );
+                        problem(line_no, "text_before_feature");
                     }
                 }
                 None if scenarios == 1 => match step_sentence(line) {
                     Some(sentence) => {
                         steps += 1;
                         if let Step::Unsupported { .. } = Step::parse(sentence) {
-                            problem(
-                                line_no,
-                                "Sentence not recognised; the run will fail at this step",
-                                "Kalimat tidak dikenali; runner akan gagal di langkah ini",
-                            );
+                            problem(line_no, "sentence_not_recognised");
                         }
                     }
-                    None => problem(
-                        line_no,
-                        "Not a step: start it with Given, When, Then, And or But (this line is ignored)",
-                        "Bukan langkah: awali dengan Diasumsikan, Ketika, Maka, Dan atau Tapi (baris ini diabaikan)",
-                    ),
+                    None => problem(line_no, "not_a_step"),
                 },
                 None => {}
             }
         }
         if scenarios == 0 {
-            problem(0, "No Scenario: line", "Tidak ada baris Skenario:");
+            problem(0, "no_scenario_line");
         } else if steps == 0 {
-            problem(0, "Scenario has no steps", "Skenario belum punya langkah");
+            problem(0, "no_steps");
         }
         problems
     }
     pub fn json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serializable scenario")
     }
+    /// A recording's feature file: `scenario.feature`, or `scenario.id.feature`
+    /// in folders recorded before English was the base language.
+    pub fn feature_path(directory: &Path) -> std::path::PathBuf {
+        let path = directory.join(RECORDING_FEATURE);
+        let legacy = directory.join("scenario.id.feature");
+        if !path.exists() && legacy.exists() {
+            legacy
+        } else {
+            path
+        }
+    }
     /// Loads a saved recording's scenario for replay. The readable
-    /// `scenario.id.feature` is the source of truth (QA may have edited it);
+    /// `scenario.feature` is the source of truth (QA may have edited it);
     /// `scenario.json` only adds platform bindings such as app packages.
     pub fn load_dir(directory: &Path) -> crate::Result<Self> {
         let io = |e: std::io::Error| crate::InspectError::new("replay", e.to_string());
-        let text = fs::read_to_string(directory.join("scenario.id.feature")).map_err(io)?;
+        let text = fs::read_to_string(Self::feature_path(directory)).map_err(io)?;
         let mut scenario = Self::parse_feature(&text);
         if let Ok(json) = fs::read_to_string(directory.join("scenario.json"))
             && let Ok(saved) = serde_json::from_str::<Self>(&json)
@@ -1580,8 +987,8 @@ impl Scenario {
         }
         Ok(scenario)
     }
-    /// Saves an edited `scenario.id.feature` and refreshes `scenario.json` from it,
-    /// keeping the app bindings recorded there.
+    /// Saves an edited `scenario.feature` (any language; written in English) and
+    /// refreshes `scenario.json` from it, keeping the app bindings recorded there.
     pub fn save_feature(directory: &Path, text: &str) -> crate::Result<Self> {
         let io = |e: std::io::Error| crate::InspectError::new("session_io", e.to_string());
         let mut scenario = Self::parse_feature(text);
@@ -1590,18 +997,21 @@ impl Scenario {
         {
             scenario.apps = saved.apps;
         }
-        fs::write(directory.join("scenario.id.feature"), text).map_err(io)?;
+        let text = FeatureDraft::parse(text).translated(Lang::EN).compose();
+        fs::write(directory.join(RECORDING_FEATURE), text).map_err(io)?;
+        let _ = fs::remove_file(directory.join("scenario.id.feature"));
         fs::write(directory.join("scenario.json"), scenario.json()).map_err(io)?;
         Ok(scenario)
     }
-    /// Regenerates `scenario.id.feature` and `scenario.json` from `session.json`.
+    /// Regenerates `scenario.feature` and `scenario.json` from `session.json`.
     pub fn rebuild_dir(directory: &Path) -> crate::Result<Self> {
         let io = |e: std::io::Error| crate::InspectError::new("session_io", e.to_string());
         let json = fs::read_to_string(directory.join("session.json")).map_err(io)?;
         let session: ManualSession = serde_json::from_str(&json)
             .map_err(|e| crate::InspectError::new("session_io", e.to_string()))?;
         let scenario = Self::from_session(&session);
-        fs::write(directory.join("scenario.id.feature"), scenario.gherkin()).map_err(io)?;
+        fs::write(directory.join(RECORDING_FEATURE), scenario.gherkin()).map_err(io)?;
+        let _ = fs::remove_file(directory.join("scenario.id.feature"));
         fs::write(directory.join("scenario.json"), scenario.json()).map_err(io)?;
         Ok(scenario)
     }
@@ -1618,8 +1028,9 @@ mod tests {
             "Fitur: Explore\n  Pengguna bisa membuka Explore Deals\n\n  Latar:\n    Diasumsikan setiap kali muncul teks \"Masuk\", pengguna tap \"Tutup\"\n\n  Skenario: Buka explore\n    Diasumsikan pengguna membuka aplikasi \"Sample App\"\n    Ketika pengguna tap tab \"Explore\"\n    Maka teks \"Explore Deals\" terlihat\n",
         );
         scenario.apps.clear();
-        let text = scenario.gherkin();
+        let text = scenario.gherkin_in(Lang::ID);
         let draft = FeatureDraft::parse(&text);
+        assert_eq!(draft.lang, Lang::ID);
         assert_eq!(draft.title, "Buka explore");
         assert_eq!(draft.popups.len(), 1);
         assert_eq!(draft.steps[1], "pengguna tap tab \"Explore\"");
@@ -1756,9 +1167,7 @@ mod tests {
         // Positions are written in whole percent; everything else reads back exactly.
         assert_eq!(Scenario::parse_feature(&g).steps[..3], scenario.steps[..3]);
         // The same recording in Indonesian.
-        let mut scenario = scenario;
-        scenario.lang = Lang::Id;
-        let g = scenario.gherkin();
+        let g = scenario.gherkin_in(Lang::ID);
         assert!(g.contains("    Diasumsikan pengguna membuka aplikasi \"Settings\"\n"));
         assert!(g.contains("    Ketika pengguna swipe ke \"atas\" pada teks \"Network\" untuk mencari teks \"System\"\n"));
         assert!(g.contains("    Dan pengguna tap teks \"System\"\n"));
@@ -1829,11 +1238,11 @@ mod tests {
             then: Box::new(Step::PressBack),
         };
         for step in steps.into_iter().chain([optional]) {
-            for lang in Lang::ALL {
+            for lang in Lang::all() {
                 let sentence = step.sentence_in(lang);
                 assert_eq!(Step::parse(&sentence), step, "{sentence}");
             }
-            assert_ne!(step.sentence_in(Lang::En), step.sentence_in(Lang::Id));
+            assert_ne!(step.sentence_in(Lang::EN), step.sentence_in(Lang::ID));
         }
     }
 
@@ -1854,7 +1263,6 @@ Feature: Classroom
     And an element containing text "Rekomendasi" is visible
 "#;
         let s = Scenario::parse_feature(english);
-        assert_eq!(s.lang, Lang::En);
         assert_eq!(
             (s.feature.as_str(), s.title.as_str()),
             ("Classroom", "Open the classroom")
@@ -1878,35 +1286,41 @@ Feature: Classroom
             }
         );
         assert!(Scenario::check_feature(english).is_empty());
-        // Translating a file keeps its steps and its run fingerprint.
-        let mut indonesian = s.clone();
-        indonesian.lang = Lang::Id;
-        let text = indonesian.gherkin();
+        // The Indonesian view reads back as the same steps and fingerprint.
+        let text = s.gherkin_in(Lang::ID);
         assert!(
             text.starts_with("# language: id\n")
                 && text.contains("  Skenario: Open the classroom\n"),
             "{text}"
         );
         let back = Scenario::parse_feature(&text);
-        assert_eq!(
-            (back.lang, &back.steps, &back.popups),
-            (Lang::Id, &s.steps, &s.popups)
-        );
+        assert_eq!((&back.steps, &back.popups), (&s.steps, &s.popups));
         assert_eq!(back.fingerprint(), s.fingerprint());
-        // The draft editor keeps the file's language.
+        // Runs stored before English was the base keep matching.
+        assert_ne!(s.legacy_fingerprint(), s.fingerprint());
+        // The editor shows a draft in Indonesian and saves it in English.
         let draft = FeatureDraft::parse(english);
-        assert_eq!(draft.lang, Lang::En);
+        assert_eq!(draft.lang, Lang::EN);
         assert_eq!(draft.check_steps()[0].keyword(), "Given");
         assert!(
             draft
                 .compose()
                 .contains("\n  Background:\n    Given whenever")
         );
-        // Files without a language line: by their first keyword, else Indonesian.
-        assert_eq!(Lang::detect("Feature: A\n"), Lang::En);
-        assert_eq!(Lang::detect("Fitur: A\n"), Lang::Id);
-        assert_eq!(Lang::detect(""), Lang::Id);
-        assert_eq!(Lang::detect("#language: en\nFitur: A"), Lang::En);
+        let shown = draft.translated(Lang::ID);
+        assert_eq!(shown.check_steps()[0].keyword(), "Diasumsikan");
+        assert_eq!(shown.steps[1], "pengguna tap tab \"Explore\"");
+        assert_eq!(shown.translated(Lang::EN), draft.translated(Lang::EN));
+        assert_eq!(
+            draft.translated(Lang::EN).steps[3],
+            "text \"Explore\" is visible",
+            "hand-written forms are saved in the standard form"
+        );
+        // Files without a language line: by their first keyword, else English.
+        assert_eq!(Lang::detect("Feature: A\n"), Lang::EN);
+        assert_eq!(Lang::detect("Fitur: A\n"), Lang::ID);
+        assert_eq!(Lang::detect(""), Lang::EN);
+        assert_eq!(Lang::detect("#language: en\nFitur: A"), Lang::EN);
     }
 
     #[test]
@@ -2058,9 +1472,8 @@ Fitur: Explore
         )]);
         s.acceptance_criteria =
             "Bahasa sistem bisa dibuka dari Settings\nKetika bahasa diganti, UI berubah\n".into();
-        let mut scenario = Scenario::from_session(&s);
-        scenario.lang = Lang::Id;
-        let g = scenario.gherkin();
+        let scenario = Scenario::from_session(&s);
+        let g = scenario.gherkin_in(Lang::ID);
         assert!(g.contains("Fitur: Buka bahasa\n  Bahasa sistem bisa dibuka dari Settings\n  - Ketika bahasa diganti, UI berubah\n\n  Skenario:"));
         let parsed = Scenario::parse_feature(&g);
         assert_eq!(parsed.steps, scenario.steps);
@@ -2114,7 +1527,7 @@ Fitur: Explore
             Step::Visible {
                 target: Selector::from_candidate(&c).unwrap(),
             }
-            .sentence_in(Lang::Id)
+            .sentence_in(Lang::ID)
         };
         // Visible texts are `teks "…"` even when the app exposes them only as a label.
         assert_eq!(sentence(2), "teks \"Daily Picks\" terlihat");
@@ -2172,7 +1585,7 @@ Fitur: Explore
             action: Step::PressBack,
         };
         assert_eq!(
-            rule.sentence_in(Lang::Id),
+            rule.sentence_in(Lang::ID),
             "setiap kali muncul teks \"Nikmati promo spesial hari ini\", pengguna menekan tombol kembali"
         );
         assert_eq!(
@@ -2203,9 +1616,8 @@ Fitur: Explore
             }],
             apps: BTreeMap::new(),
             popups: vec![rule, tap],
-            lang: Lang::Id,
         };
-        let text = scenario.gherkin();
+        let text = scenario.gherkin_in(Lang::ID);
         assert!(
             text.contains("  Latar:\n    Diasumsikan setiap kali muncul"),
             "{text}"
@@ -2310,7 +1722,7 @@ Fitur: Explore
             "the user taps text \"Tutup\" if text \"Nikmati promo spesial\" appears"
         );
         assert_eq!(Step::parse(&optional.sentence()), optional);
-        let sentence = optional.sentence_in(Lang::Id);
+        let sentence = optional.sentence_in(Lang::ID);
         assert_eq!(
             sentence,
             "pengguna tap teks \"Tutup\" jika teks \"Nikmati promo spesial\" muncul"

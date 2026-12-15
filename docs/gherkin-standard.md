@@ -1,0 +1,124 @@
+# waru. Gherkin standard (Android, iOS, web)
+
+Values from the screen are always quoted (`"…"`), text matches **exactly** (case and spaces), one step is one action, and a tap never scrolls by itself.
+
+Step sentences do not depend on the platform. Elements are found only by what a user sees or a screen reader announces, so one `.feature` file runs on Android, iOS or the web. Technical ids (package, bundle id, URL) live in the feature's `.json` file, never in the sentences.
+
+The vocabulary is defined once, in the language packs (`crates/waru-core/lang/*.toml`), and works both ways: waru. writes Gherkin from a recording, and reads `.feature` files (including ones QA edited) back into actions. A sentence outside the vocabulary is never guessed; the run stops at that step with "No mapping for this sentence yet".
+
+## Languages
+
+English is the base language. Feature files on disk, run reports and step fingerprints are always English, so the files work with any Gherkin tool.
+
+Other languages are a view inside waru.: pick **EN / ID** in the Scenario tab and the editor, recording output and run results read in that language. A sentence typed in any language is read as the same step and saved in English. **Copy as …** in a feature's `⋯` menu copies the feature in any language, for sharing.
+
+Titles, acceptance criteria and sentences no language knows are kept as written; they are not translated.
+
+A language is one pack file: its Gherkin keywords, how elements are named, the sentence template of every step and its messages. [`lang/en.toml`](../crates/waru-core/lang/en.toml) explains the template syntax; [Bahasa Indonesia](gherkin-standard.id.md) lists the Indonesian sentences. Adding a language is adding a pack to `BUILT_IN` in `crates/waru-core/src/lang.rs`.
+
+Older Indonesian files (`<slug>.id.feature`) are read and rewritten as English `<slug>.feature` when the project's features are listed. Scenario ids, tags and run results are kept, and runs stored before the change still count as up to date.
+
+## Keywords
+
+| Keyword | Used for |
+|---|---|
+| `Feature`, `Scenario` | titles |
+| `Given` | preconditions, such as opening the app |
+| `When` | the first action |
+| `Then` | the first expected result |
+| `And` / `But` | each following step of the same kind |
+
+## Naming an element
+
+The words before the quote decide the search:
+
+| Written | Searched by | Android | iOS | Web |
+|---|---|---|---|---|
+| `text "Login"` | visible text, exact | `text`, or a `content-desc` equal to it or with a line equal to it | shown `label`/`value` | `innerText` |
+| `an element containing text "Login"` | visible text, contains | `text` or `content-desc` | same | same |
+| `"Login"` | accessibility label, exact | `content-desc` | `accessibilityLabel` | `aria-label` |
+| `an element containing "Banner"` | accessibility label, contains | `content-desc` | same | same |
+
+`element containing …` and `containing …` are the same as `an element containing …`.
+
+**Visible text is always written as `text "…"`.** Many UI frameworks leave `text` empty in the Android dump. The text on screen shows up in `content-desc` instead, and a card or tab joins several texts with line breaks (`Explore` / `Tab 2 of 4`). So at run time `text "Explore"` matches an element whose `text` is "Explore", whose `content-desc` is "Explore", or with a `content-desc` line that is "Explore". Exact matches come first, then single-line matches. Screen-reader position lines such as `Tab 2 of 4` do not count as visible text.
+
+Lowercase words naming the kind of element before the target are free and do not change the search, for example `the button`, `menu`, `the field` or `the tab bar item`: `the user taps the button with text "Sign in"`. A trailing `on …` after a tap is ignored as well (`the user taps text "Explore" on the tab bar`). waru. itself writes no kind words: `the user taps text "Explore"`.
+
+An icon that only has an accessibility label (no visible text) is also written as `text "…"` by waru., because the Android dump cannot tell the two apart.
+
+## Steps
+
+| Sentence | Action |
+|---|---|
+| `the user opens the app "Settings"` | start the app from a clean state (stopped first if it is running) |
+| `the user taps <element>` | wait for the element (up to 5 s), tap its centre |
+| `the user long-presses <element>` | long-press the element's centre |
+| `the user swipes "up" on <element A> to find <element>` | move the finger that way (`up`, `down`, `left`, `right`) on the scroll area holding A, again and again until the element is visible; at the end of the area the direction turns once. A is an element visible before the first swipe. Without `on …`, the largest area is used |
+| `the user scrolls to <element>` | older form: the same as swiping "up" without `on` |
+| `the user taps <element> if <popup> appears` | optional step: wait up to 5 s for the popup, then tap (or `the user presses the back button if …`). When the popup does not appear the step is skipped and still passes |
+| `the user swipes the screen "up"` | swipe the screen (`up`, `down`, `left`, `right`) |
+| `the user enters "Budi" into <element>` | tap the field, then type |
+| `the user types "Budi"` | type into the focused field |
+| `the user presses the back button` | Back (Android), back navigation (web/iOS) |
+| `the user presses the home button` | Home |
+| `<element> is visible` | result: the element is visible within 5 s |
+| `the page "Explore" is shown` | result: the title text `"Explore"` is visible (saved as `text "Explore" is visible`) |
+| `the user taps position "46%, 88%"` | tap a position relative to the screen. Only a fallback for elements without text or label; needs review |
+
+Secret values are not stored. waru. writes them as `"<INPUT_1>"`, and at run time reads the value from the `WARU_INPUT_1` environment variable.
+
+## From a recording to a scenario
+
+When a recording is saved, waru. tidies its steps:
+
+- The app picked in **App to test** before recording becomes the first step, `Given the user opens the app "<launcher name>"`, and waru. opens it from a clean state when recording starts.
+- A tap on a launcher icon also becomes `Given the user opens the app "<icon name>"`. The package of the app that opened is stored in the feature's `.json` file (`apps.<name>.android`).
+- Consecutive swipes before an action or assert on a named element become one `the user swipes "<direction>" on <element at the first swipe's start> to find <element>`. The step repeats the swipe itself until the element is visible, so a far target is still one step. Swipes on the launcher and at the end of a recording are dropped.
+- A list row without text of its own (a Settings item, for instance) is named by a unique text inside it.
+- An element with neither text nor label becomes `taps position "x%, y%"` with a `# Review` comment.
+
+Expected results (`Then …`) are never guessed. While recording, turn on **✓ Assert** below the device screen and click the element (the click is not sent to the device), or pick the element in Inspect and choose **Assert visible**. The element is named after the deepest element under the click that has text or an accessibility label; when there is none, the assert is refused with a message. They can also be written by hand.
+
+## Running
+
+- In the app: **▶ Run** in the Scenario tab, or **▶ Run all** in a feature's `⋯` menu. Each step's status shows in the Scenario tab.
+- From a terminal or CI: `waru --replay <recording folder> [serial]`. The exit code is 0 when every step passes. The result is saved as `replay-<time>.json` in the recording folder.
+- `waru --rebuild-scenario <recording folder>` rebuilds `scenario.feature` and `scenario.json` from `session.json` (overwriting edits).
+
+## Other platforms
+
+The runner (`waru-core/src/replay.rs`) only uses the `AppDriver` trait: read the screen as a list of elements (text, accessibility label, position, scrollable), tap, long-press, swipe, type, Back/Home and open an app. Android implements it in `waru-android/src/automation.rs`, the iOS Simulator in `waru-ios`. For the web (Playwright, for instance) implement the same trait and fill `apps.<name>.web`; scenarios and their vocabulary stay the same.
+
+## Editing a scenario
+
+A recorded scenario may be edited, in waru.'s Scenario tab (per step, or the whole file with **Edit as text**) or in another editor. Saved from the per-step view, waru. rewrites keywords and review comments to match each sentence. The runner always reads the saved file. `Scenario::check_feature` checks every line with the same sentence table as the runner, so lines that would fail or be ignored show up before a run.
+
+## Multi-line labels
+
+Some UI frameworks merge all the texts of a card or tab into one multi-line accessibility label, for example `Daily Picks` followed by its description, or `Explore` / `Explore` / `Tab 2 of 4`. waru. names such an element by one of its lines that no other element on screen contains, title line first: `text "Daily Picks"`. A tab is named by its name: `text "Explore"`. Older recordings that did not store the chosen line use the first line as `an element containing text "…"`; check similar elements again.
+
+Older files using `tab "Explore"` still run. That phrase looks for an element whose label has a `Tab N of M` line and a line that is exactly "Explore".
+
+The same assert repeated without an action in between counts as one step.
+
+## Popups that show up on their own
+
+Login, rating and promo popups can appear a few seconds after the app opens, or not at all. Such a popup is written as a normal step where it shows up, ending in `if … appears`:
+
+```gherkin
+    Given the user opens the app "Sample App"
+    When the user taps text "Close" if text "Today's special offer" appears
+    And the user taps text "Explore"
+```
+
+- **Trigger:** any element, named as usual.
+- **Closing action:** `the user taps …`, `the user taps position …` or `the user presses the back button`.
+- **On that step:** the runner waits up to 5 seconds for the trigger. When it appears the action runs ("popup appeared and was closed"); otherwise the step is skipped and still passes ("popup did not appear, skipped").
+- **On other steps:** a popup that appears later is still closed whenever the runner reads the screen, and noted on the step where it appeared. When the same popup still shows after being closed 3 times in one step, that step fails.
+- **While recording:** press **⚑ Popup** below the device screen, click the popup's title or message (not sent to the device), then close the popup as usual. The next tap or Back becomes the `… if … appears` step.
+- **Other automation** needs its own mapping for this sentence (tap when the trigger is visible). A plain `tap` rule would reject it because it holds two values.
+
+Older files that write the rule under `Background:` (`whenever "…" appears, the user taps "Close"`) still run the same way.
+
+The first step after `opens the app` may wait up to 30 seconds for its element (other steps 5 seconds), because an app's first screen can stay on a splash screen for a while.

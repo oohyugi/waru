@@ -22,7 +22,7 @@ The screen mode sits in the preview header: **Live** to interact with the device
 
 ## Format and storage
 
-Scenarios follow the [waru. Gherkin standard](docs/gherkin-standard.id.md). English is the base language:
+Scenarios follow the [waru. Gherkin standard](docs/gherkin-standard.md). Files are always English:
 
 ```gherkin
 # language: en
@@ -37,14 +37,16 @@ Feature: Login
     Then text "Welcome back" is visible
 ```
 
-Indonesian Gherkin (`# language: id`, `Fitur` / `Skenario` / `Diasumsikan` / `Ketika` / `Maka`) is supported as well. Each file keeps its own language, and either language reads back to the same steps. A project's `language` setting (`en` by default) decides how new features are written.
+Other languages are a view inside waru.: pick **EN / ID** in the Scenario tab and the editor, recording output and run results read in [Bahasa Indonesia](docs/gherkin-standard.id.md); what you type in either language is saved in English. **Copy as …** in a feature's `⋯` menu copies a feature in any language. Each language is a pack file in [`crates/waru-core/lang`](crates/waru-core/lang), so adding one needs no runner changes.
+
+Older Indonesian `.id.feature` files are rewritten as English `.feature` files when a project is opened; scenario ids, tags and run results are kept.
 
 The `@id-…` tag links a scenario to its run results; do not remove it. A project holds:
 
 ```text
 <project>/
   waru.project.json
-  features/<slug>.id.feature     # the feature and all its scenarios
+  features/<slug>.feature        # the feature and all its scenarios (English)
   features/<slug>.json           # target platforms and app bindings (package / bundle id)
   runs/<scenario-id>/<platform>/<time>.json   # the result of each run
   recordings/<session-id>/       # video, screenshots, events, report.html
@@ -127,7 +129,7 @@ cargo test -p waru-ios real_simulator_lifecycle -- --ignored --nocapture
 - A recording only captures input sent through waru.; actions taken directly in the emulator are not recorded. A recording is a draft to review.
 - Elements come from the platform accessibility tree (Android / iOS accessibility). Text and labels are available only when the app exposes them.
 - Live and recording support portrait orientation. An Inspect snapshot (screenshot, then hierarchy) is not atomic, so keep the screen still while capturing.
-- Runner failure messages and the Gherkin standard document are still in Indonesian.
+- Runner messages (why a step failed or how it passed) are English in every language.
 - The ↻ status only appears for runs saved after step fingerprints were introduced.
 - No test management or CI integration yet.
 
@@ -138,4 +140,4 @@ cargo test -p waru-ios real_simulator_lifecycle -- --ignored --nocapture
 - `crates/waru-ios`: simctl, idb, Live and replay driver for the iOS Simulator.
 - `crates/waru-desktop`: the GPUI app: projects, Features sidebar, preview, Record, Scenario, Evidence.
 
-More: [Gherkin standard](docs/gherkin-standard.id.md), [MVP 0 architecture](mvp-0-architecture.md), [MVP 0 verification](mvp-0-verification.md).
+More: [Gherkin standard](docs/gherkin-standard.md) ([Bahasa Indonesia](docs/gherkin-standard.id.md)), [MVP 0 architecture](mvp-0-architecture.md), [MVP 0 verification](mvp-0-verification.md).

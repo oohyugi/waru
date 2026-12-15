@@ -98,9 +98,7 @@ impl AndroidDriver {
             cancel,
         )?;
         if !out.contains("Events injected: 1") {
-            return Err(fail(format!(
-                "Aplikasi {package} tidak punya activity launcher"
-            )));
+            return Err(fail(format!("App {package} has no launcher activity")));
         }
         // Generous: debug/profile builds on an emulator can sit on the splash
         // screen for half a minute.
@@ -110,7 +108,7 @@ impl AndroidDriver {
             Ok(())
         } else {
             Err(fail(format!(
-                "Aplikasi {package} tidak tampil dalam {} detik",
+                "App {package} did not show within {} seconds",
                 OPEN_TIMEOUT.as_secs()
             )))
         }
@@ -136,7 +134,7 @@ impl AndroidDriver {
             thread::sleep(Duration::from_millis(800));
             bounds = self.tree(cancel).ok().as_ref().and_then(icon);
         }
-        let b = bounds.ok_or_else(|| fail(format!("Ikon aplikasi \"{app}\" tidak ditemukan")))?;
+        let b = bounds.ok_or_else(|| fail(format!("App icon \"{app}\" not found")))?;
         self.tap((b.left + b.right) / 2., (b.top + b.bottom) / 2., cancel)
     }
 }

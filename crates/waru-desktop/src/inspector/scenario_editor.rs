@@ -1,5 +1,6 @@
 //! The Scenario tab after a recording: each popup rule and step is its own row with
-//! its run status, edited in place and saved back to `scenario.id.feature`.
+//! its run status, edited in place and saved back to its `.feature` file. Rows read
+//! in the chosen language; files are saved in English.
 //! "Edit as text" switches to one editor for the whole file.
 use super::*;
 use gpui_component::input::{Input as TextField, InputEvent};
@@ -7,8 +8,6 @@ use waru_core::{
     replay::Outcome,
     scenario::{FeatureDraft, RowCheck, Scenario, Step},
 };
-
-const FAIL: u32 = 0xe79888;
 
 /// Editable rows of the saved scenario.
 #[derive(Default)]
@@ -38,10 +37,11 @@ impl Inspector {
             None => self
                 .last_output
                 .as_ref()
-                .and_then(|d| std::fs::read_to_string(d.join("scenario.id.feature")).ok()),
+                .and_then(|d| std::fs::read_to_string(Scenario::feature_path(d)).ok()),
         };
+        let lang = self.lang();
         self.scenario_saved = text.map(|text| {
-            let draft = FeatureDraft::parse(&text);
+            let draft = FeatureDraft::parse(&text).translated(lang);
             self.set_rows(&draft, window, cx);
             // Compared in the same form the rows save, so loading is not an edit.
             let composed = draft.compose();
@@ -190,12 +190,7 @@ impl Inspector {
             title: rows.title.as_ref().map(value).unwrap_or_default(),
             popups: rows.popups.iter().map(value).collect(),
             steps: rows.steps.iter().map(value).collect(),
-            // Keywords follow the loaded file's language.
-            lang: self
-                .scenario_saved
-                .as_deref()
-                .map(waru_core::scenario::Lang::detect)
-                .unwrap_or_default(),
+            lang: self.lang(),
         }
     }
     /// The file text the current edits would save.
@@ -219,7 +214,7 @@ impl Inspector {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            None => "scenario.id.feature".into(),
+            None => waru_core::scenario::RECORDING_FEATURE.into(),
         }
     }
     /// Saves the editor into scenario `id` of its feature file. A scenario may
@@ -228,7 +223,7 @@ impl Inspector {
         let text = self.scenario_text(cx);
         let draft = FeatureDraft::parse(&text);
         if draft.title.trim().is_empty() {
-            self.status = "Scenario not saved: Judul skenario wajib diisi".into();
+            self.status = format!("Scenario not saved: {}", draft.lang.msg("title_required"));
             cx.notify();
             return;
         }
@@ -285,7 +280,7 @@ impl Inspector {
                     Ok(()) => format!(
                         "Scenario saved · {} steps · {}",
                         scenario.steps.len(),
-                        directory.join("scenario.id.feature").display()
+                        Scenario::feature_path(&directory).display()
                     ),
                     Err(e) => format!("Scenario saved; session title not updated: {e}"),
                 };
@@ -302,6 +297,33 @@ impl Inspector {
             self.status = "Scenario changes discarded.".into();
             cx.notify();
         }
+    }
+    /// Shows the rows (and the saved copy they are compared with) in `lang`,
+    /// keeping unsaved edits; files stay English.
+    pub(super) fn set_lang(
+        &mut self,
+        lang: waru_core::scenario::Lang,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.lang() == lang || self.replay_running() {
+            return;
+        }
+        let current = FeatureDraft::parse(&self.scenario_text(cx));
+        if let Some(ws) = self.workspace.as_mut()
+            && let Err(e) = ws.set_language(lang)
+        {
+            self.status = format!("Language not saved: {e}");
+        }
+        if let Some(saved) = self.scenario_saved.take() {
+            self.scenario_saved = Some(FeatureDraft::parse(&saved).translated(lang).compose());
+            let draft = current.translated(lang);
+            self.set_rows(&draft, window, cx);
+            let text = draft.compose();
+            self.scenario_editor
+                .update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        cx.notify();
     }
     /// Switches between the rows and one text editor, carrying the edits over.
     pub(super) fn toggle_scenario_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,7 +352,7 @@ impl Inspector {
             (Some(run), false) => (
                 run.summary.clone(),
                 if run.summary.starts_with("PASSED") {
-                    ACCENT
+                    PASS
                 } else {
                     FAIL
                 },
@@ -357,15 +379,24 @@ impl Inspector {
                     )
                     .child(
                         button("scenario-save", "Save", dirty && editable)
-                            .when(dirty, |d| {
-                                d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT))
-                            })
+                            .when(dirty, theme::on)
                             .on_click(cx.listener(move |v, _, _, cx| {
                                 if dirty {
                                     v.save_scenario(cx)
                                 }
                             })),
                     )
+                    .child(div().flex_1())
+                    .children(waru_core::scenario::Lang::all().map(|lang| {
+                        let on = self.lang() == lang;
+                        button(
+                            SharedString::from(format!("scenario-lang-{}", lang.code())),
+                            lang.code().to_uppercase(),
+                            editable,
+                        )
+                        .when(on, theme::on)
+                        .on_click(cx.listener(move |v, _, window, cx| v.set_lang(lang, window, cx)))
+                    }))
                     .child(if self.replay_running() {
                         button("scenario-stop", "■ Stop run", true)
                             .border_color(rgb(RECORD))
@@ -376,9 +407,7 @@ impl Inspector {
                             }))
                     } else {
                         button("scenario-run", "▶ Run", can_run)
-                            .when(can_run, |d| {
-                                d.border_color(rgb(ACCENT)).text_color(rgb(ACCENT))
-                            })
+                            .when(can_run, theme::on)
                             .on_click(cx.listener(|v, _, _, cx| v.run_scenario(cx)))
                     }),
             );
@@ -416,7 +445,6 @@ impl Inspector {
 
     fn scenario_rows_body(&self, editable: bool, cx: &mut Context<Self>) -> Div {
         let draft = self.scenario_draft(cx);
-        let heading = |s: &str| text(s.to_string()).text_xs().text_color(rgb(ACCENT));
         let label = |s: &str| text(s.to_string()).text_xs().text_color(rgb(MUTED));
         let row_w = px(super::recorder::SESSION_FIELD_W - 18.);
         let small = |id: SharedString, label: &'static str| {
@@ -428,7 +456,7 @@ impl Inspector {
                 .text_color(rgb(MUTED))
                 .when(editable, |d| {
                     d.cursor_pointer()
-                        .hover(|s| s.bg(rgb(0x293a31)).text_color(rgb(TEXT)))
+                        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
                 })
                 .child(label)
         };
@@ -463,13 +491,13 @@ impl Inspector {
                 );
         }
 
-        // Popup rules under `Latar:`, from files written before optional popup
-        // steps (`… jika … muncul`) existed.
+        // Popup rules under `Background:`, from files written before optional
+        // popup steps (`… if … appears`) existed.
         let mut popups = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(heading("POPUPS (LATAR)"));
+            .child(heading("POPUPS (BACKGROUND)"));
         for (i, (input, check)) in self
             .scenario_rows
             .popups
@@ -487,9 +515,13 @@ impl Inspector {
                     .flex_col()
                     .gap_1()
                     .p_2()
-                    .rounded_md()
+                    .rounded_sm()
                     .border_1()
-                    .border_color(rgb(if problem.is_some() { RECORD } else { BORDER }))
+                    .border_color(if problem.is_some() {
+                        rgb(RECORD)
+                    } else {
+                        rgba(0)
+                    })
                     .child(
                         div()
                             .flex()
@@ -539,9 +571,9 @@ impl Inspector {
             let border = if problem.is_some() || mark == "✗" {
                 if problem.is_some() { RECORD } else { FAIL }
             } else if current {
-                ACCENT
+                BORDER_ON
             } else {
-                BORDER
+                0
             };
             let detail = result.and_then(|(_, r)| r.as_ref()).map(|r| {
                 let mut d = format!("{} · {:.1}s", r.detail, r.duration_ms as f64 / 1000.);
@@ -556,9 +588,10 @@ impl Inspector {
                     .flex_col()
                     .gap_1()
                     .p_2()
-                    .rounded_md()
+                    .rounded_sm()
                     .border_1()
-                    .border_color(rgb(border))
+                    // Only a running, failed or flagged step gets a frame.
+                    .border_color(if border == 0 { rgba(0) } else { rgb(border) })
                     .child(
                         div()
                             .flex()
@@ -602,7 +635,7 @@ impl Inspector {
             .child(steps)
             .children(blocking.map(|m| text(m).text_xs().text_color(rgb(RECORD))))
             .child(label(
-                "Keywords (Given, When, Then, And) follow from each sentence, in the file's language. Enter adds a row below. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.id.md.",
+                "Keywords (Given, When, Then, And) follow from each sentence, in the language picked above; the file is saved in English. Enter adds a row below. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.md.",
             ))
     }
 

@@ -111,14 +111,14 @@ impl Inspector {
                                     point(px(r.left), px(r.top)),
                                     size(px(r.width()), px(r.height())),
                                 );
-                                window.paint_quad(quad(
+                                outline(
+                                    window,
                                     b,
                                     px(0.),
-                                    rgba(0xc5ef9322),
-                                    px(2.),
-                                    rgb(ACCENT),
+                                    alpha(ACCENT, 0x22),
+                                    ACCENT,
                                     BorderStyle::Solid,
-                                ));
+                                );
                             }
                             let paint =
                                 |window: &mut Window,
@@ -132,26 +132,32 @@ impl Inspector {
                                         right: rect.right * overlay_scale,
                                         bottom: rect.bottom * overlay_scale,
                                     });
-                                    window.paint_quad(quad(
+                                    outline(
+                                        window,
                                         Bounds::new(
                                             point(px(r.left), px(r.top)),
                                             size(px(r.width()), px(r.height())),
                                         ),
                                         px(3.),
-                                        rgba(fill),
-                                        px(2.),
-                                        rgb(border),
+                                        fill,
+                                        border,
                                         style,
-                                    ));
+                                    );
                                 };
                             for rect in &marks {
-                                paint(window, *rect, 0xc5ef9333, ACCENT, BorderStyle::Solid);
+                                paint(
+                                    window,
+                                    *rect,
+                                    alpha(ACCENT, 0x33),
+                                    ACCENT,
+                                    BorderStyle::Solid,
+                                );
                             }
                             if let Some((rect, named)) = hover_rect {
                                 let (fill, border) = if named {
-                                    (0xc5ef9318, ACCENT)
+                                    (alpha(ACCENT, 0x18), ACCENT)
                                 } else {
-                                    (0xe7988818, RECORD)
+                                    (alpha(FAIL, 0x18), RECORD)
                                 };
                                 paint(window, rect, fill, border, BorderStyle::Dashed);
                             }
@@ -181,7 +187,7 @@ impl Inspector {
                             div()
                                 .px_3()
                                 .py_1()
-                                .rounded_md()
+                                .rounded_sm()
                                 .border_1()
                                 .border_color(rgb(color))
                                 .bg(rgb(PANEL))
@@ -193,4 +199,25 @@ impl Inspector {
             })
             .into_any_element()
     }
+}
+
+/// A mark on the device screen: a dark ring under the coloured border, so it
+/// shows on light and dark apps alike.
+fn outline(
+    window: &mut Window,
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    fill: u32,
+    border: u32,
+    style: BorderStyle,
+) {
+    window.paint_quad(quad(
+        bounds,
+        radius,
+        rgba(0),
+        px(4.),
+        rgb(0x000000),
+        BorderStyle::Solid,
+    ));
+    window.paint_quad(quad(bounds, radius, rgba(fill), px(2.), rgb(border), style));
 }

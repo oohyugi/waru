@@ -1,0 +1,69 @@
+# waru. language pack: Bahasa Indonesia.
+#
+# Shown inside waru. (editor, recording, run results) when Indonesian is the
+# chosen language. Feature files on disk stay English. See en.toml for the
+# template syntax.
+
+code = "id"
+name = "Bahasa Indonesia"
+
+[keywords]
+feature = ["Fitur"]
+background = ["Latar", "Dasar"]
+scenario = ["Skenario"]
+given = ["Diasumsikan", "Dengan"]
+when = ["Ketika"]
+then = ["Maka"]
+and = ["Dan"]
+but = ["Tapi"]
+other = ["Contoh", "Setelah"]
+
+[targets]
+text = ['teks "{v}"', '[dengan ]teks "{v}"']
+text_contains = ['elemen yang mengandung teks "{v}"', '[elemen ][yang ]mengandung teks "{v}"']
+label = ['"{v}"']
+label_contains = ['elemen yang mengandung "{v}"', '[elemen ][yang ]mengandung "{v}"']
+tab = ['tab "{v}"']
+
+[directions]
+up = "atas"
+down = "bawah"
+left = "kiri"
+right = "kanan"
+
+[steps]
+optional = ['{action} jika {trigger} muncul']
+tap_point = ['pengguna tap posisi "{x}%, {y}%"']
+open_app = ['pengguna membuka aplikasi "{app}"']
+tap = ['pengguna tap {target}', 'pengguna tap {target}[ pada …]']
+long_press = ['pengguna tekan lama {target}']
+scroll_to = ['pengguna scroll sampai menemukan {target}']
+swipe_to_find = ['pengguna swipe ke "{direction}"[ pada {anchor}] untuk mencari {target}']
+swipe = ['pengguna geser layar ke "{direction}"']
+enter_text = ['pengguna isi {target} dengan teks "{value}"']
+type_text = ['pengguna ketik teks "{value}"']
+back = ['pengguna menekan tombol kembali']
+home = ['pengguna menekan tombol home']
+visible = ['{target} terlihat', 'halaman [list ]"{text}" tampil']
+popup = ['setiap kali muncul {trigger}, {action}']
+
+[messages]
+file_managed = "Dikelola oleh waru. Tag @id-… menghubungkan setiap Skenario dengan hasil Run-nya; jangan dihapus."
+file_recorded = "Dibuat oleh waru dari rekaman. Tinjau sebelum dipakai; jalankan ulang dengan Run di waru."
+popups_comment = "Popup yang bisa muncul kapan saja; runner menutupnya setiap kali terlihat."
+draft_comment = "Draft: belum ada langkah. Rekam atau tulis langkahnya di waru."
+no_steps_recorded = "Belum ada langkah yang terekam."
+add_expected_result = 'Tambahkan hasil yang diharapkan, misalnya: Maka teks "…" terlihat'
+review_tap_point = "Perlu review: elemen ini tidak punya teks atau label aksesibilitas; posisinya relatif terhadap layar."
+review_swipe = "Perlu review: geser layar tanpa elemen tujuan; ganti dengan swipe untuk mencari elemen bila bisa."
+review_swipe_anchor = 'Perlu review: tambahkan pada teks "…" (teks yang terlihat di area yang digeser) bila automation-nya butuh area.'
+review_unsupported = "Belum ada mapping untuk kalimat ini."
+popup_not_recognised = 'Aturan popup tidak dikenali: setiap kali muncul "…", pengguna tap "…" (atau menekan tombol kembali)'
+empty_step = "Langkah kosong"
+sentence_not_recognised = "Kalimat tidak dikenali; runner akan gagal di langkah ini"
+title_required = "Judul skenario wajib diisi"
+no_steps = "Skenario belum punya langkah"
+only_first_scenario = "Hanya Skenario pertama yang dijalankan"
+text_before_feature = "Teks sebelum Fitur: diabaikan"
+not_a_step = "Bukan langkah: awali dengan Diasumsikan, Ketika, Maka, Dan atau Tapi (baris ini diabaikan)"
+no_scenario_line = "Tidak ada baris Skenario:"

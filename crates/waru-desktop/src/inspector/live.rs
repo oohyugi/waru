@@ -402,7 +402,7 @@ impl Inspector {
         self.assert_hover = None;
         self.status = format!(
             "Popup marked ({}). Now close it: tap its close button or press Back.",
-            selector.phrase()
+            selector.phrase_in(self.lang())
         );
         cx.notify();
     }
@@ -441,6 +441,7 @@ impl Inspector {
     }
     /// Assert mode: tracks the element under the cursor for the preview overlay.
     fn update_assert_hover(&mut self, point: Option<(i32, i32)>, cx: &mut Context<Self>) {
+        let lang = self.lang();
         let hover = point
             .filter(|_| self.picking() && self.recording.is_some())
             .and_then(|(x, y)| self.candidate_at(x, y))
@@ -449,9 +450,13 @@ impl Inspector {
                 let bounds = c.bounds?;
                 let sentence = Selector::from_candidate(&c).map(|target| {
                     if self.popup_pick {
-                        format!("Popup: whenever {} appears", target.phrase())
+                        format!("Popup: {}", target.phrase_in(lang))
                     } else {
-                        format!("Then {}", Step::Visible { target }.sentence())
+                        format!(
+                            "{} {}",
+                            lang.keywords().then(),
+                            Step::Visible { target }.sentence_in(lang)
+                        )
                     }
                 });
                 Some((bounds, sentence))
@@ -598,7 +603,7 @@ impl Inspector {
         let name = target
             .as_ref()
             .and_then(Selector::from_candidate)
-            .map(|s| s.phrase());
+            .map(|s| s.phrase_in(self.lang()));
         let now = Instant::now();
         let down = self.queue_input(Input::Touch { x, y, down: true });
         let action = match held.long {
@@ -852,36 +857,49 @@ impl Inspector {
         let popup_on = (self.popup_pick || self.popup_waiting) && can_assert;
         // Assert and Popup only make sense when the recording writes a scenario.
         let scenario_tools = !self.recording_evidence_only();
-        let assert_button = button("assert-mode", "✓  Assert", can_assert)
-                        .when(assert_on, |d| {
-                            d.bg(rgb(ACCENT)).text_color(rgb(BG)).border_color(rgb(ACCENT))
-                        })
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            if v.recording.is_some() {
-                                v.assert_mode = !v.assert_mode;
-                                v.popup_pick = false;
-                                v.assert_hover = None;
-                                v.status = if v.assert_mode {
-                                    "ASSERT · Click the element that should be visible. Click Assert again to go back to tapping.".into()
-                                } else {
-                                    "LIVE · Clicks tap the device again.".into()
-                                };
-                                cx.notify();
-                            }
-                        }));
-        let popup_button = button("popup-mode", "⚑  Popup", can_assert)
-            .when(popup_on, |d| {
-                d.bg(rgb(RECORD))
-                    .text_color(rgb(BG))
-                    .border_color(rgb(RECORD))
-            })
-            .on_click(cx.listener(|v, _, _, cx| v.toggle_popup(cx)));
-        let separator = || div().w(px(1.)).h(px(22.)).bg(rgb(BORDER));
+        let ios = self.platform() == core::feature::Platform::Ios;
+        let assert_button = icon_button(
+            "assert-mode",
+            "assert",
+            "Assert visible · click an element you expect on screen",
+            can_assert,
+            if assert_on { ACCENT } else { TEXT },
+        )
+        .when(assert_on, |d| d.bg(rgb(SELECTED)))
+        .on_click(cx.listener(|v, _, _, cx| {
+            if v.recording.is_some() {
+                v.assert_mode = !v.assert_mode;
+                v.popup_pick = false;
+                v.assert_hover = None;
+                v.status = if v.assert_mode {
+                    "ASSERT · Click the element that should be visible. Click Assert again to go back to tapping.".into()
+                } else {
+                    "LIVE · Clicks tap the device again.".into()
+                };
+                cx.notify();
+            }
+        }));
+        let popup_button = icon_button(
+            "popup-mode",
+            "popup",
+            "Popup · mark a popup that may appear on its own",
+            can_assert,
+            if popup_on { RECORD } else { TEXT },
+        )
+        .when(popup_on, |d| d.bg(rgb(SELECTED)))
+        .on_click(cx.listener(|v, _, _, cx| v.toggle_popup(cx)));
+        let separator = || div().w(px(1.)).h(px(20.)).mx_1().bg(rgb(BORDER));
         let nav = [
-            button(
+            icon_button(
                 "back",
-                "◁  Back",
-                ready && self.platform() != core::feature::Platform::Ios,
+                "back",
+                if ios {
+                    "Back · not available on iOS"
+                } else {
+                    "Back"
+                },
+                ready && !ios,
+                TEXT,
             )
             .on_click(cx.listener(|v, _, _, cx| {
                 if v.platform() != core::feature::Platform::Ios {
@@ -889,44 +907,43 @@ impl Inspector {
                 }
             }))
             .into_any_element(),
-            button("home", "○  Home", ready)
+            icon_button("home", "home", "Home", ready, TEXT)
                 .on_click(cx.listener(|v, _, _, cx| v.send_key("GoHome", cx)))
                 .into_any_element(),
         ];
         let field = div()
-            .w(px(200.))
+            .w(px(180.))
             .child(TextField::new(&self.text_input).disabled(!ready));
-        let send = button("send-text", "Send", ready)
-            .on_click(cx.listener(|v, _, window, cx| v.send_text(window, cx)));
+        let send = icon_button(
+            "send-text",
+            "send",
+            "Send text to the focused field (Enter)",
+            ready,
+            TEXT,
+        )
+        .on_click(cx.listener(|v, _, window, cx| v.send_text(window, cx)));
         let tools = scenario_tools.then_some([assert_button, popup_button]);
-        let row = || div().flex().justify_center().items_center().gap_2();
-        let mut group = div()
+        // One row of icons, like a device toolbar; the text field sits under it.
+        let mut icons = div()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_1()
             .p_1()
-            .rounded_lg()
+            .rounded_xl()
             .border_1()
             .border_color(rgb(BORDER))
-            .bg(rgb(PANEL));
-        // With the sessions sidebar open the preview column is too narrow for one
-        // row; two fixed rows (no wrapping) keep the bar's height exact.
-        group = if self.sessions_sidebar {
-            let mut first = row().children(nav);
-            if let Some(tools) = tools {
-                first = first.child(separator()).children(tools);
-            }
-            group.child(first).child(row().child(field).child(send))
-        } else {
-            group.child(
-                row()
-                    .children(nav)
-                    .child(separator())
-                    .child(field)
-                    .child(send)
-                    .when_some(tools, |d, tools| d.child(separator()).children(tools)),
-            )
-        };
+            .bg(rgb(PANEL))
+            .children(nav);
+        if let Some(tools) = tools {
+            icons = icons.child(separator()).children(tools);
+        }
+        let group = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .child(icons)
+            .child(div().flex().items_center().gap_1().child(field).child(send));
         bar.child(group)
         .child(hint(if self.popup_pick && can_assert {
             "POPUP · Click the popup's title or message · nothing is sent to the device"

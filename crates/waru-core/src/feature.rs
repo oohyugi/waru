@@ -1,6 +1,6 @@
-//! Features: one `.id.feature` file per feature, holding several scenarios.
+//! Features: one `.feature` file per feature, holding several scenarios.
 //!
-//! A project keeps its features in `features/<slug>.id.feature`, with the app
+//! A project keeps its features in `features/<slug>.feature`, with the app
 //! bindings of all its scenarios in `features/<slug>.json`. Each `Skenario:` is
 //! tagged `@id-…`, so results in `runs/<id>/<unix ms>.json` stay linked to it when
 //! it is renamed or moved. A scenario without steps is a draft: planned, not yet
@@ -15,7 +15,7 @@ use crate::{
     project::Project,
     scenario::{
         AppBinding, FeatureDraft, Lang, Scenario, Section, push_description, push_popups,
-        push_steps, section, single_line, step_sentence,
+        push_steps, section, single_line, step_sentence, translate_popup, translate_step,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,9 @@ use std::{
     time::SystemTime,
 };
 
-pub const FEATURE_EXT: &str = ".id.feature";
+pub const FEATURE_EXT: &str = ".feature";
+/// Extension of feature files written before English was the base language.
+const LEGACY_EXT: &str = ".id.feature";
 const ID_TAG: &str = "@id-";
 
 fn io(e: impl std::fmt::Display) -> InspectError {
@@ -136,7 +138,9 @@ impl ScenarioDoc {
     }
 }
 
-/// A whole `.id.feature`: the feature, its popup rules and every scenario.
+/// A whole `.feature`: the feature, its popup rules and every scenario. Steps
+/// are held and written in English; a file in another language is read and
+/// written back in English.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FeatureDoc {
     pub feature: String,
@@ -145,25 +149,19 @@ pub struct FeatureDoc {
     /// Background popup rules, shared by every scenario.
     pub popups: Vec<String>,
     pub scenarios: Vec<ScenarioDoc>,
-    /// Language of the file: keywords, notes and new step sentences.
-    pub lang: Lang,
 }
 impl FeatureDoc {
-    pub fn new(title: &str, acceptance_criteria: &str, lang: Lang) -> Self {
+    pub fn new(title: &str, acceptance_criteria: &str) -> Self {
         Self {
             feature: title.trim().into(),
             description: lines(acceptance_criteria),
-            lang,
             ..Self::default()
         }
     }
-    /// Reads every scenario (either language). One without an `@id-…` tag gets a
+    /// Reads every scenario (any language). One without an `@id-…` tag gets a
     /// new id, which is written at the next save.
     pub fn parse(text: &str) -> Self {
-        let mut doc = Self {
-            lang: Lang::detect(text),
-            ..Self::default()
-        };
+        let mut doc = Self::default();
         // Tags of the next `Skenario:`.
         let mut tags: Vec<String> = vec![];
         let mut in_background = false;
@@ -204,11 +202,11 @@ impl FeatureDoc {
                     tags: others,
                 });
             } else {
-                let sentence = step_sentence(line).unwrap_or(line).to_string();
+                let sentence = step_sentence(line).unwrap_or(line);
                 if in_background {
-                    doc.popups.push(sentence);
+                    doc.popups.push(translate_popup(sentence, Lang::EN));
                 } else if let Some(scenario) = doc.scenarios.last_mut() {
-                    scenario.steps.push(sentence);
+                    scenario.steps.push(translate_step(sentence, Lang::EN));
                 } else if !doc.feature.is_empty() {
                     doc.description.push(line.into());
                 }
@@ -216,20 +214,27 @@ impl FeatureDoc {
         }
         doc
     }
+    /// The file text, always in English.
     pub fn compose(&self) -> String {
-        let k = self.lang.keywords();
+        self.compose_in(Lang::EN)
+    }
+    /// The feature in `lang`, to read or share; only English is saved.
+    pub fn compose_in(&self, lang: Lang) -> String {
+        let k = lang.keywords();
         let mut out = format!(
             "# language: {}\n# {}\n{}: {}\n",
-            self.lang.code(),
-            self.lang.pick(
-                "Managed by waru. The @id-… tag links each Scenario to its Run results; do not remove it.",
-                "Dikelola oleh waru. Tag @id-… menghubungkan setiap Skenario dengan hasil Run-nya; jangan dihapus.",
-            ),
-            k.feature,
+            lang.code(),
+            lang.msg("file_managed"),
+            k.feature(),
             single_line(self.feature.trim())
         );
         push_description(&mut out, &self.description);
-        push_popups(&mut out, &self.popups, self.lang);
+        let popups: Vec<_> = self
+            .popups
+            .iter()
+            .map(|s| translate_popup(s, lang))
+            .collect();
+        push_popups(&mut out, &popups, lang);
         for scenario in &self.scenarios {
             let mut tags = vec![format!("{ID_TAG}{}", scenario.id)];
             tags.extend(scenario.platforms.iter().map(|p| format!("@{}", p.key())));
@@ -237,19 +242,18 @@ impl FeatureDoc {
             out.push_str(&format!(
                 "\n  {}\n  {}: {}\n",
                 tags.join(" "),
-                k.scenario,
+                k.scenario(),
                 single_line(scenario.title.trim())
             ));
             if scenario.is_draft() {
-                out.push_str(&format!(
-                    "    # {}\n",
-                    self.lang.pick(
-                        "Draft: no steps yet. Record or write its steps in waru.",
-                        "Draft: belum ada langkah. Rekam atau tulis langkahnya di waru.",
-                    )
-                ));
+                out.push_str(&format!("    # {}\n", lang.msg("draft_comment")));
             } else {
-                push_steps(&mut out, &scenario.steps, self.lang);
+                let steps: Vec<_> = scenario
+                    .steps
+                    .iter()
+                    .map(|s| translate_step(s, lang))
+                    .collect();
+                push_steps(&mut out, &steps, lang);
             }
         }
         out
@@ -316,7 +320,8 @@ impl FeatureDoc {
         let index = self.index(id)?;
         Ok(self.scenarios.remove(index))
     }
-    /// One scenario as the single-scenario draft the editor works on.
+    /// One scenario as the single-scenario draft the editor works on, in
+    /// English; see [`FeatureDraft::translated`].
     pub fn draft(&self, id: &str) -> Option<FeatureDraft> {
         let scenario = self.get(id)?;
         Some(FeatureDraft {
@@ -325,12 +330,14 @@ impl FeatureDoc {
             title: scenario.title.clone(),
             popups: self.popups.clone(),
             steps: scenario.steps.clone(),
-            lang: self.lang,
+            lang: Lang::EN,
         })
     }
-    /// Takes an edited draft back: its title and steps go to scenario `id`; the
-    /// feature name, acceptance criteria and popup rules are shared by all.
+    /// Takes an edited draft back (any language; kept in English): its title and
+    /// steps go to scenario `id`; the feature name, acceptance criteria and
+    /// popup rules are shared by all.
     pub fn apply_draft(&mut self, id: &str, draft: &FeatureDraft) -> Result<()> {
+        let draft = &draft.translated(Lang::EN);
         let index = self.index(id)?;
         self.feature = draft.feature.trim().into();
         self.description = draft.description.clone();
@@ -459,7 +466,7 @@ impl FeatureFile {
         .map_err(io)?;
         write_atomic(&json_path(&self.path), &(json + "\n"))
     }
-    /// `login-user` for `features/login-user.id.feature`.
+    /// `login-user` for `features/login-user.feature`.
     pub fn slug(&self) -> String {
         slug_of(&self.path)
     }
@@ -592,18 +599,41 @@ impl Project {
     pub fn runs_dir(&self) -> PathBuf {
         self.root.join("runs")
     }
+    /// Rewrites older `<slug>.id.feature` files as English `<slug>.feature`.
+    /// Steps, scenario ids and runs are kept; a file whose new name is taken is
+    /// left as it is.
+    fn migrate_legacy_features(&self) {
+        let Ok(entries) = fs::read_dir(self.features_dir()) else {
+            return;
+        };
+        for path in entries.filter_map(|e| Some(e.ok()?.path())) {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let Some(slug) = name.as_deref().and_then(|n| n.strip_suffix(LEGACY_EXT)) else {
+                continue;
+            };
+            let target = path.with_file_name(format!("{slug}{FEATURE_EXT}"));
+            if target.exists() {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            if write_atomic(&target, &FeatureDoc::parse(&text).compose()).is_ok() {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
     /// Every feature, by title; each scenario with its status.
     pub fn features(&self) -> Vec<FeatureSummary> {
+        self.migrate_legacy_features();
         let Ok(entries) = fs::read_dir(self.features_dir()) else {
             return vec![];
         };
         let mut features: Vec<FeatureSummary> = entries
             .filter_map(|e| {
                 let path = e.ok()?.path();
-                path.file_name()?
-                    .to_string_lossy()
-                    .ends_with(FEATURE_EXT)
-                    .then_some(path)
+                let name = path.file_name()?.to_string_lossy();
+                (name.ends_with(FEATURE_EXT) && !name.ends_with(LEGACY_EXT)).then_some(path)
             })
             .map(|path| match FeatureFile::load(&path) {
                 Ok(file) => FeatureSummary {
@@ -640,7 +670,9 @@ impl Project {
     fn summarize(&self, file: &FeatureFile, s: &ScenarioDoc) -> ScenarioSummary {
         let feature = &file.platforms;
         let steps = s.steps.iter().filter(|l| !l.trim().is_empty()).count();
-        let current = file.runnable(&s.id).map(|r| r.fingerprint());
+        let current = file
+            .runnable(&s.id)
+            .map(|r| (r.fingerprint(), r.legacy_fingerprint()));
         ScenarioSummary {
             id: s.id.clone(),
             title: s.title.clone(),
@@ -660,10 +692,13 @@ impl Project {
                             (Some(r), _) if r.passed => ScenarioStatus::Passed,
                             (Some(_), _) => ScenarioStatus::Failed,
                         },
+                        // Runs stored before English was the base carry the
+                        // older fingerprint of the same steps.
                         changed: match (&last_run, &current) {
-                            (Some(r), Some(now)) => {
-                                r.fingerprint.as_ref().is_some_and(|then| then != now)
-                            }
+                            (Some(r), Some((now, legacy))) => r
+                                .fingerprint
+                                .as_ref()
+                                .is_some_and(|then| then != now && then != legacy),
                             _ => false,
                         },
                         last_run,
@@ -695,7 +730,7 @@ impl Project {
         }
         let file = FeatureFile {
             path: dir.join(format!("{slug}{FEATURE_EXT}")),
-            doc: FeatureDoc::new(&title, acceptance_criteria, self.manifest.language),
+            doc: FeatureDoc::new(&title, acceptance_criteria),
             platforms: normalized(platforms),
             apps: BTreeMap::new(),
         };
@@ -877,8 +912,11 @@ Fitur: Login user
     fn compose_round_trips() {
         let doc = FeatureDoc::parse(TWO);
         let text = doc.compose();
-        assert!(text.contains("@id-aaaa1111 @smoke\n  Skenario: Login dengan email"));
-        assert!(text.contains("# Draft: belum ada langkah"));
+        // An Indonesian file is written back in English.
+        assert!(text.starts_with("# language: en\n"), "{text}");
+        assert!(text.contains("@id-aaaa1111 @smoke\n  Scenario: Login dengan email"));
+        assert!(text.contains("# Draft: no steps yet"));
+        assert!(!text.contains("pengguna"), "{text}");
         assert_eq!(FeatureDoc::parse(&text), doc);
         assert_eq!(FeatureDoc::parse(&text).compose(), text);
     }
@@ -926,7 +964,7 @@ Fitur: Login user
         assert_eq!(tagged.tags, ["@smoke"]);
         assert!(
             doc.compose()
-                .contains("@id-n1 @android @ios @smoke\n  Skenario: Izinkan")
+                .contains("@id-n1 @android @ios @smoke\n  Scenario: Izinkan")
         );
         assert_eq!(FeatureDoc::parse(&doc.compose()), doc);
 
@@ -943,7 +981,7 @@ Fitur: Login user
             .unwrap();
         assert_eq!(doc.scenarios[1].platforms, [Platform::Web]);
         doc.set_scenario_platforms("n2", &[]).unwrap();
-        assert!(doc.compose().contains("  @id-n2\n  Skenario: Semua"));
+        assert!(doc.compose().contains("  @id-n2\n  Scenario: Semua"));
     }
 
     #[test]
@@ -1109,7 +1147,7 @@ Fitur: Login user
         fs::create_dir_all(&trash).unwrap();
         let moved = project.trash_feature(&login.path, &trash).unwrap();
         assert!(!login.path.exists());
-        assert!(moved.join("login-user.id.feature").is_file());
+        assert!(moved.join("login-user.feature").is_file());
         assert!(moved.join("login-user.json").is_file());
         assert!(moved.join("runs/aaaa1111/web/1.json").is_file());
         assert_eq!(project.features().len(), 1);
@@ -1155,12 +1193,46 @@ Fitur: Login user
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn older_indonesian_files_become_english_and_keep_their_runs() {
+        let root = temp("legacy");
+        let project = Project::create(&root, "QA").unwrap();
+        let dir = project.features_dir();
+        fs::create_dir_all(&dir).unwrap();
+        let legacy = "# language: id\nFitur: Login\n\n  @id-aaaa1111 @smoke\n  Skenario: Masuk\n    Ketika pengguna tap teks \"Masuk\"\n    Maka teks \"Beranda\" terlihat\n";
+        fs::write(dir.join("login.id.feature"), legacy).unwrap();
+        // A run stored before English was the base: its fingerprint is the
+        // Indonesian one.
+        let scenario = Scenario::parse_feature(legacy);
+        let mut report: serde_json::Value =
+            serde_json::from_str(&crate::replay::report_json(&scenario, "emu", 5, &[])).unwrap();
+        report["fingerprint"] = scenario.legacy_fingerprint().into();
+        report["passed"] = true.into();
+        project
+            .record_run("aaaa1111", Platform::Android, 5, &report.to_string())
+            .unwrap();
+        let features = project.features();
+        assert!(!dir.join("login.id.feature").exists());
+        let text = fs::read_to_string(dir.join("login.feature")).unwrap();
+        assert!(
+            text.contains("  Scenario: Masuk\n    When the user taps text \"Masuk\"\n"),
+            "{text}"
+        );
+        let status = &features[0].scenarios[0];
+        assert_eq!(
+            (status.id.as_str(), status.tags.clone()),
+            ("aaaa1111", vec!["@smoke".to_string()])
+        );
+        assert_eq!(status.platforms[0].status, ScenarioStatus::Passed);
+        assert!(!status.platforms[0].changed);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn tags_are_parsed_and_saved_on_the_scenario() {
         assert_eq!(
             parse_tags("smoke, @login  smoke @android @id-1234 regresi"),
             ["@smoke", "@login", "@regresi"]
         );
-        let mut doc = FeatureDoc::new("Login", "", Lang::Id);
+        let mut doc = FeatureDoc::new("Login", "");
         let id = doc.add_scenario("Masuk").unwrap();
         doc.set_scenario_platforms(&id, &[Platform::Android])
             .unwrap();

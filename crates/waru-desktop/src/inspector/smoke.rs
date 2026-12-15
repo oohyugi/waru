@@ -108,6 +108,12 @@ impl Inspector {
                 if this.read_with(cx,|v,_|!v.opening_app&&v.targets_ready()).unwrap(){break;}
                 assert!(Instant::now()<deadline,"element map verified against the live screen");
             }
+            // The preview is laid out when the window paints a live frame.
+            let deadline=Instant::now()+Duration::from_secs(10);
+            while this.read_with(cx,|v,_|v.transform.get().is_none()).unwrap(){
+                assert!(Instant::now()<deadline,"live preview laid out");
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
             this.update(cx,|v,cx|{
                 // Assert mode: a click on a text element records a named expected result
                 // and sends nothing to the device.
@@ -177,7 +183,7 @@ impl Inspector {
                 // The steps went into the picked scenario, not next to the recording.
                 let (path,id)=v.selected_scenario.clone().expect("scenario stays picked");
                 assert_eq!(session.scenario.as_ref().map(|l|l.id.as_str()),Some(id.as_str()),"recording links its scenario");
-                assert!(!output.join("scenario.id.feature").exists(),"no scenario file in the recording");
+                assert!(!output.join(waru_core::scenario::RECORDING_FEATURE).exists(),"no scenario file in the recording");
                 let file=core::feature::FeatureFile::load(&path).unwrap();
                 assert!(!file.doc.get(&id).unwrap().is_draft(),"recorded steps written: {}",v.status);
                 if v.platform() == core::feature::Platform::Ios {

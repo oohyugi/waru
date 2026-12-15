@@ -2,7 +2,7 @@
 //!
 //! A session folder holds `session.json` (the source of the title and acceptance
 //! criteria), `report.html` made from it, and for scenario recordings the
-//! `scenario.id.feature` QA may have edited plus `scenario.json` derived from it.
+//! `scenario.feature` QA may have edited plus `scenario.json` derived from it.
 //! Renaming keeps the feature's steps and popup rules as they are.
 use crate::{
     InspectError, Result,
@@ -61,7 +61,7 @@ pub fn update_session_meta(
 /// feature's `Fitur:`/`Skenario:` names and description (its steps are kept).
 pub fn rename_session(dir: &Path, title: &str, acceptance_criteria: &str) -> Result<ManualSession> {
     let session = update_session_meta(dir, title, acceptance_criteria)?;
-    let feature = dir.join("scenario.id.feature");
+    let feature = Scenario::feature_path(dir);
     if !session.evidence_only && feature.is_file() {
         let text = fs::read_to_string(&feature).map_err(io)?;
         let mut draft = FeatureDraft::parse(&text);
@@ -88,11 +88,9 @@ pub fn apply_recording(feature: &Path, id: &str, session: &ManualSession) -> Res
             .doc
             .draft(id)
             .ok_or_else(|| InspectError::new("feature", format!("No scenario {id}")))?;
-        // Written in the feature's language.
-        let lang = f.doc.lang;
-        draft.steps = recorded.steps.iter().map(|s| s.sentence_in(lang)).collect();
+        draft.steps = recorded.steps.iter().map(|s| s.sentence()).collect();
         for rule in &recorded.popups {
-            let sentence = rule.sentence_in(lang);
+            let sentence = rule.sentence();
             if !draft.popups.contains(&sentence) {
                 draft.popups.push(sentence);
             }
@@ -252,7 +250,7 @@ mod tests {
                 .unwrap()
                 .contains("Login user QA")
         );
-        let feature = fs::read_to_string(dir.join("scenario.id.feature")).unwrap();
+        let feature = fs::read_to_string(dir.join("scenario.feature")).unwrap();
         let draft = FeatureDraft::parse(&feature);
         assert_eq!(draft.feature, "Login user QA");
         assert_eq!(draft.title, "Login user QA");
@@ -268,7 +266,7 @@ mod tests {
         let root = temp("evidence");
         let dir = make(&root, "e1", true);
         rename_session(&dir, "Bug crash", "").unwrap();
-        assert!(!dir.join("scenario.id.feature").exists());
+        assert!(!dir.join("scenario.feature").exists());
         assert_eq!(load_session(&dir).unwrap().title, "Bug crash");
         fs::remove_dir_all(root).unwrap();
     }
