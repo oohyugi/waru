@@ -18,7 +18,9 @@ use std::{collections::BTreeMap, fs, path::Path, sync::LazyLock};
 pub use crate::lang::Lang;
 /// A scenario recording's feature file, next to `session.json`.
 pub const RECORDING_FEATURE: &str = "scenario.feature";
-pub(crate) use crate::lang::{Section, section, step_sentence};
+use crate::gherkin::{
+    self, Document, ErrorKind, Examples, ScenarioKind, StepArgument, StepKeyword, StepNode,
+};
 
 /// How a quoted value identifies an element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +414,52 @@ pub struct FeatureDraft {
     /// The language rows are written in: English in files, the chosen
     /// language in the editor. Every language is read.
     pub lang: Lang,
+    /// What the scenario holds besides its title and sentences.
+    pub extra: ScenarioExtra,
+    /// Doc string or data table of each popup row, by index (see
+    /// [`ScenarioExtra::arguments`]).
+    pub popup_arguments: Vec<Option<StepArgument>>,
+}
+/// What a scenario holds besides its title and step sentences, kept as read so
+/// that saving loses nothing. The runner does not use it yet: a step with an
+/// argument or an example value stops the run.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScenarioExtra {
+    /// The keyword it was written with (`Scenario`, `Example`, `Scenario Outline`).
+    pub kind: ScenarioKind,
+    /// Free text below the scenario title.
+    pub description: Vec<String>,
+    /// Doc string or data table of each step, by index. A shorter list means
+    /// none for the steps past its end; see [`crate::gherkin::insert_argument`].
+    pub arguments: Vec<Option<StepArgument>>,
+    pub examples: Vec<Examples>,
+}
+impl ScenarioExtra {
+    pub fn argument(&self, step: usize) -> Option<&StepArgument> {
+        self.arguments.get(step).and_then(Option::as_ref)
+    }
+    pub fn is_outline(&self) -> bool {
+        self.kind == ScenarioKind::Outline || !self.examples.is_empty()
+    }
+    /// Whether `sentence` holds an example value (`<name>`) of this outline.
+    /// `<INPUT_1>` and other names without a column stay literal, except in an
+    /// outline without examples, where any `<name>` counts.
+    pub fn uses_example_value(&self, sentence: &str) -> bool {
+        static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([^<>]+)>").unwrap());
+        if !self.is_outline() {
+            return false;
+        }
+        PLACEHOLDER.captures_iter(sentence).any(|c| {
+            let name = &c[1];
+            if self.examples.is_empty() {
+                !(name.starts_with("INPUT_") && name[6..].chars().all(|c| c.is_ascii_digit()))
+            } else {
+                self.examples
+                    .iter()
+                    .any(|e| e.header().iter().any(|h| h == name))
+            }
+        })
+    }
 }
 /// How a draft row reads for the runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -463,33 +511,19 @@ impl FeatureDraft {
             lang: Lang::detect(text),
             ..Self::default()
         };
-        let (mut in_scenario, mut in_background) = (false, false);
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                continue;
-            }
-            if let Some((section, name, _)) = section(line) {
-                match section {
-                    Section::Feature => draft.feature = name.into(),
-                    Section::Background => in_background = !in_scenario,
-                    Section::Scenario => {
-                        if in_scenario {
-                            break;
-                        }
-                        in_scenario = true;
-                        in_background = false;
-                        draft.title = name.into();
-                    }
-                }
-            } else if in_background {
-                draft
-                    .popups
-                    .push(step_sentence(line).unwrap_or(line).into());
-            } else if in_scenario {
-                draft.steps.push(step_sentence(line).unwrap_or(line).into());
-            } else if !draft.feature.is_empty() {
-                draft.description.push(line.into());
-            }
+        let Some(feature) = gherkin::parse(text).document.feature else {
+            return draft;
+        };
+        draft.feature = feature.name.clone();
+        draft.description = non_empty(&feature.description);
+        if let Some(background) = &feature.background {
+            draft.popups = background.steps.iter().map(|s| s.text.clone()).collect();
+            draft.popup_arguments = arguments(&background.steps);
+        }
+        if let Some((_, scenario)) = feature.all_scenarios().next() {
+            draft.title = scenario.name.clone();
+            draft.steps = scenario.steps.iter().map(|s| s.text.clone()).collect();
+            draft.extra = ScenarioExtra::of(scenario);
         }
         draft
     }
@@ -514,38 +548,27 @@ impl FeatureDraft {
     }
     /// The keyword and any problem for each step.
     pub fn check_steps(&self) -> Vec<RowCheck> {
-        let mut previous: Option<u8> = None;
+        let k = self.lang.keywords();
         self.steps
             .iter()
-            .map(|s| {
-                let step = Step::parse(s);
-                let kind = if step.is_precondition() {
-                    0
-                } else if step.is_outcome() {
-                    2
+            .zip(step_keywords(&self.steps))
+            .enumerate()
+            .map(|(i, (s, keyword))| {
+                let keyword = k.step(keyword);
+                let message = if s.trim().is_empty() {
+                    "empty_step"
+                } else if self.extra.argument(i).is_some() {
+                    "argument_not_run"
+                } else if self.extra.uses_example_value(s) {
+                    "outline_not_run"
+                } else if let Step::Unsupported { .. } = Step::parse(s) {
+                    "sentence_not_recognised"
                 } else {
-                    1
+                    return RowCheck::Ok { keyword };
                 };
-                let k = self.lang.keywords();
-                let keyword = match (previous == Some(kind), kind) {
-                    (true, _) => k.and(),
-                    (false, 0) => k.given(),
-                    (false, 1) => k.when(),
-                    (false, _) => k.then(),
-                };
-                previous = Some(kind);
-                if s.trim().is_empty() {
-                    RowCheck::Problem {
-                        keyword,
-                        message: self.lang.msg("empty_step"),
-                    }
-                } else if let Step::Unsupported { .. } = step {
-                    RowCheck::Problem {
-                        keyword,
-                        message: self.lang.msg("sentence_not_recognised"),
-                    }
-                } else {
-                    RowCheck::Ok { keyword }
+                RowCheck::Problem {
+                    keyword,
+                    message: self.lang.msg(message),
                 }
             })
             .collect()
@@ -562,72 +585,174 @@ impl FeatureDraft {
     }
     /// The feature text, with keywords and review notes like a recorded file.
     pub fn compose(&self) -> String {
-        let k = self.lang.keywords();
-        let mut out = format!(
-            "# language: {}\n# {}\n{}: {}\n",
-            self.lang.code(),
-            self.lang.msg("file_recorded"),
-            k.feature(),
-            single_line(&self.feature)
-        );
-        push_description(&mut out, &self.description);
-        push_popups(&mut out, &self.popups, self.lang);
-        out.push_str(&format!(
-            "\n  {}: {}\n",
-            k.scenario(),
-            single_line(self.title.trim())
-        ));
-        push_steps(&mut out, &self.steps, self.lang);
-        out
+        let lang = self.lang;
+        Document {
+            language: Some(lang),
+            feature: Some(gherkin::Feature {
+                comments: vec![lang.msg("file_recorded").into()],
+                name: self.feature.clone(),
+                description: escaped_description(&self.description),
+                background: background_node(
+                    &self.popups,
+                    &self.popup_arguments,
+                    String::new(),
+                    vec![],
+                    lang,
+                ),
+                scenarios: vec![scenario_node(
+                    self.title.clone(),
+                    vec![],
+                    &self.steps,
+                    &self.extra,
+                    lang,
+                )],
+                ..gherkin::Feature::default()
+            }),
+            comments: vec![],
+        }
+        .compose(lang)
     }
+}
+impl ScenarioExtra {
+    /// What `scenario` holds besides its title and sentences.
+    pub(crate) fn of(scenario: &gherkin::Scenario) -> Self {
+        Self {
+            kind: scenario.kind,
+            description: scenario.description.clone(),
+            arguments: arguments(&scenario.steps),
+            examples: scenario.examples.clone(),
+        }
+    }
+}
+/// The arguments of `steps`, by index, without trailing `None`s.
+pub(crate) fn arguments(steps: &[StepNode]) -> Vec<Option<StepArgument>> {
+    let mut args: Vec<_> = steps.iter().map(|s| s.argument.clone()).collect();
+    while args.last().is_some_and(Option::is_none) {
+        args.pop();
+    }
+    args
+}
+pub(crate) fn non_empty(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 /// Description lines under the feature title; a line that would read as a
 /// keyword is written as a list item.
-pub(crate) fn push_description(out: &mut String, description: &[String]) {
-    for line in description {
-        let line = single_line(line.trim());
-        if line.is_empty() {
-            continue;
-        }
-        if crate::lang::reserved(&line) {
-            out.push_str(&format!("  - {line}\n"));
+pub(crate) fn escaped_description(description: &[String]) -> Vec<String> {
+    description
+        .iter()
+        .map(|l| crate::gherkin::escape_description(l))
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+/// Keywords that follow from each step's kind: `Given` for preconditions,
+/// `When` for actions, `Then` for expected results, `And` for each following
+/// step of the same kind.
+pub(crate) fn step_keywords(steps: &[String]) -> Vec<StepKeyword> {
+    let mut previous: Option<u8> = None;
+    steps
+        .iter()
+        .map(|s| {
+            let step = Step::parse(s);
+            let kind = if step.is_precondition() {
+                0
+            } else if step.is_outcome() {
+                2
+            } else {
+                1
+            };
+            let keyword = match (previous == Some(kind), kind) {
+                (true, _) => StepKeyword::And,
+                (false, 0) => StepKeyword::Given,
+                (false, 1) => StepKeyword::When,
+                (false, _) => StepKeyword::Then,
+            };
+            previous = Some(kind);
+            keyword
+        })
+        .collect()
+}
+/// The background of popup rules (and its name and description, if any).
+pub(crate) fn background_node(
+    popups: &[String],
+    popup_arguments: &[Option<StepArgument>],
+    name: String,
+    description: Vec<String>,
+    lang: Lang,
+) -> Option<gherkin::Background> {
+    let steps: Vec<StepNode> = popups
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .enumerate()
+        .map(|(n, (i, rule))| StepNode {
+            keyword: if n == 0 {
+                StepKeyword::Given
+            } else {
+                StepKeyword::And
+            },
+            text: single_line(rule.trim()),
+            argument: popup_arguments.get(i).cloned().flatten(),
+            ..StepNode::default()
+        })
+        .collect();
+    if steps.is_empty() && name.is_empty() && description.is_empty() {
+        return None;
+    }
+    Some(gherkin::Background {
+        comments: if steps.is_empty() {
+            vec![]
         } else {
-            out.push_str(&format!("  {line}\n"));
-        }
-    }
+            vec![lang.msg("popups_comment").into()]
+        },
+        name,
+        description,
+        steps,
+        ..gherkin::Background::default()
+    })
 }
-/// The background block of popup rules, if there are any.
-pub(crate) fn push_popups(out: &mut String, popups: &[String], lang: Lang) {
-    let popups: Vec<_> = popups.iter().filter(|s| !s.trim().is_empty()).collect();
-    if !popups.is_empty() {
-        let k = lang.keywords();
-        out.push_str(&format!(
-            "\n  # {}\n  {}:\n",
-            lang.msg("popups_comment"),
-            k.background()
-        ));
-        for (i, rule) in popups.iter().enumerate() {
-            let keyword = if i == 0 { k.given() } else { k.and() };
-            out.push_str(&format!("    {keyword} {}\n", single_line(rule.trim())));
-        }
-    }
-}
-/// A scenario's steps with their keywords and review notes.
-pub(crate) fn push_steps(out: &mut String, steps: &[String], lang: Lang) {
-    let steps = FeatureDraft {
-        steps: steps
-            .iter()
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| single_line(s.trim()))
-            .collect(),
-        lang,
-        ..FeatureDraft::default()
-    };
-    for (sentence, check) in steps.steps.iter().zip(steps.check_steps()) {
-        if let Some(note) = Step::parse(sentence).review_note(lang) {
-            out.push_str(&format!("    # {note}\n"));
-        }
-        out.push_str(&format!("    {} {sentence}\n", check.keyword()));
+/// A scenario with its steps' keywords and review notes.
+pub(crate) fn scenario_node(
+    title: String,
+    tags: Vec<String>,
+    steps: &[String],
+    extra: &ScenarioExtra,
+    lang: Lang,
+) -> gherkin::Scenario {
+    let kept: Vec<(usize, String)> = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.trim().is_empty())
+        .map(|(i, s)| (i, single_line(s.trim())))
+        .collect();
+    let sentences: Vec<String> = kept.iter().map(|(_, s)| s.clone()).collect();
+    let steps = kept
+        .iter()
+        .zip(step_keywords(&sentences))
+        .map(|((i, sentence), keyword)| StepNode {
+            comments: Step::parse(sentence)
+                .review_note(lang)
+                .filter(|_| !extra.uses_example_value(sentence))
+                .map(|note| vec![note.to_string()])
+                .unwrap_or_default(),
+            keyword,
+            text: sentence.clone(),
+            argument: extra.argument(*i).cloned(),
+            ..StepNode::default()
+        })
+        .collect();
+    gherkin::Scenario {
+        tags,
+        kind: extra.kind,
+        name: title,
+        description: extra.description.clone(),
+        steps,
+        examples: extra.examples.clone(),
+        ..gherkin::Scenario::default()
     }
 }
 /// One problem found by [`Scenario::check_feature`].
@@ -844,6 +969,7 @@ impl Scenario {
             popups: self.popups.iter().map(|r| r.sentence_in(lang)).collect(),
             steps: self.steps.iter().map(|s| s.sentence_in(lang)).collect(),
             lang,
+            ..FeatureDraft::default()
         };
         let mut out = draft.compose();
         if self.steps.is_empty() {
@@ -856,6 +982,8 @@ impl Scenario {
 
     /// Reads the first scenario of a feature file (any language). App bindings
     /// are not part of the readable file; merge them from `scenario.json`.
+    /// A step with a doc string or data table, or with an example value of an
+    /// outline, is kept as [`Step::Unsupported`]: the run stops there.
     pub fn parse_feature(text: &str) -> Self {
         let mut scenario = Self {
             schema_version: 1,
@@ -866,34 +994,36 @@ impl Scenario {
             apps: BTreeMap::new(),
             popups: vec![],
         };
-        let mut in_scenario = false;
-        let mut in_background = false;
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                continue;
-            }
-            if let Some((section, name, _)) = section(line) {
-                match section {
-                    Section::Feature => scenario.feature = name.into(),
-                    Section::Background => in_background = !in_scenario,
-                    Section::Scenario => {
-                        if in_scenario {
-                            break;
+        let Some(feature) = gherkin::parse(text).document.feature else {
+            return scenario;
+        };
+        scenario.feature = feature.name.clone();
+        scenario.description = non_empty(&feature.description);
+        if let Some(background) = &feature.background {
+            scenario.popups = background
+                .steps
+                .iter()
+                .filter(|s| s.keyword != StepKeyword::Missing)
+                .filter_map(|s| PopupRule::parse(&s.text))
+                .collect();
+        }
+        if let Some((_, first)) = feature.all_scenarios().next() {
+            let extra = ScenarioExtra::of(first);
+            scenario.title = first.name.clone();
+            scenario.steps = first
+                .steps
+                .iter()
+                .filter(|s| s.keyword != StepKeyword::Missing)
+                .map(|s| {
+                    if s.argument.is_some() || extra.uses_example_value(&s.text) {
+                        Step::Unsupported {
+                            sentence: s.text.clone(),
                         }
-                        in_scenario = true;
-                        in_background = false;
-                        scenario.title = name.into();
+                    } else {
+                        Step::parse(&s.text)
                     }
-                }
-            } else if in_background {
-                if let Some(rule) = step_sentence(line).and_then(PopupRule::parse) {
-                    scenario.popups.push(rule);
-                }
-            } else if in_scenario && let Some(sentence) = step_sentence(line) {
-                scenario.steps.push(Step::parse(sentence));
-            } else if !in_scenario && !scenario.feature.is_empty() {
-                scenario.description.push(line.into());
-            }
+                })
+                .collect();
         }
         scenario
     }
@@ -901,57 +1031,80 @@ impl Scenario {
     /// would make a replay skip or fail a step. Uses the same rules as `parse_feature`.
     pub fn check_feature(text: &str) -> Vec<FeatureProblem> {
         let lang = Lang::detect(text);
-        let mut problems = Vec::new();
-        let mut problem = |line: usize, key: &str| {
-            problems.push(FeatureProblem {
+        let parsed = gherkin::parse(text);
+        let mut problems: Vec<(usize, &'static str)> = Vec::new();
+        let feature = parsed.document.feature.as_ref();
+        // Lines under Background are checked as popup rules below.
+        let background_lines: Vec<usize> = feature
+            .and_then(|f| f.background.as_ref())
+            .map(|b| b.steps.iter().map(|s| s.line.0).collect())
+            .unwrap_or_default();
+        for error in &parsed.errors {
+            let key = match error.kind {
+                ErrorKind::TextBeforeFeature => "text_before_feature",
+                ErrorKind::NotAStep if background_lines.contains(&error.line) => continue,
+                ErrorKind::NotAStep | ErrorKind::LooksLikeStep => "not_a_step",
+                ErrorKind::SecondFeature => "second_feature",
+                ErrorKind::BackgroundAfterScenario => "background_after_scenario",
+                ErrorKind::ExamplesOutsideScenario => "examples_outside_scenario",
+                ErrorKind::UnclosedDocString => "doc_string_unclosed",
+                ErrorKind::RaggedTable => "ragged_table",
+            };
+            problems.push((error.line, key));
+        }
+        let mut whole = Vec::new();
+        if let Some(feature) = feature {
+            if let Some(background) = &feature.background {
+                for step in &background.steps {
+                    if step.keyword == StepKeyword::Missing
+                        || PopupRule::parse(&step.text).is_none()
+                    {
+                        problems.push((step.line.0, "popup_not_recognised"));
+                    }
+                }
+            }
+            let mut scenarios = feature.all_scenarios();
+            match scenarios.next() {
+                None => whole.push("no_scenario_line"),
+                Some((_, first)) => {
+                    let extra = ScenarioExtra::of(first);
+                    if extra.is_outline() {
+                        problems.push((first.line.0, "outline_not_run"));
+                    }
+                    let mut steps = 0;
+                    for step in first
+                        .steps
+                        .iter()
+                        .filter(|s| s.keyword != StepKeyword::Missing)
+                    {
+                        steps += 1;
+                        if step.argument.is_some() {
+                            problems.push((step.line.0, "argument_not_run"));
+                        } else if extra.uses_example_value(&step.text) {
+                        } else if let Step::Unsupported { .. } = Step::parse(&step.text) {
+                            problems.push((step.line.0, "sentence_not_recognised"));
+                        }
+                    }
+                    if let Some((_, second)) = scenarios.next() {
+                        problems.push((second.line.0, "only_first_scenario"));
+                    }
+                    if steps == 0 {
+                        whole.push("no_steps");
+                    }
+                }
+            }
+        } else {
+            whole.push("no_scenario_line");
+        }
+        problems.sort_by_key(|(line, _)| *line);
+        problems
+            .into_iter()
+            .chain(whole.into_iter().map(|key| (0, key)))
+            .map(|(line, key)| FeatureProblem {
                 line,
                 message: lang.msg(key).into(),
             })
-        };
-        let (mut scenarios, mut steps, mut feature, mut background) = (0, 0, false, false);
-        for (index, line) in text.lines().map(str::trim).enumerate() {
-            let line_no = index + 1;
-            if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
-                continue;
-            }
-            match section(line).map(|(s, ..)| s) {
-                Some(Section::Feature) => feature = true,
-                Some(Section::Background) => background = scenarios == 0,
-                Some(Section::Scenario) => {
-                    background = false;
-                    scenarios += 1;
-                    if scenarios == 2 {
-                        problem(line_no, "only_first_scenario");
-                    }
-                }
-                None if background => {
-                    if step_sentence(line).and_then(PopupRule::parse).is_none() {
-                        problem(line_no, "popup_not_recognised");
-                    }
-                }
-                None if scenarios == 0 => {
-                    if !feature {
-                        problem(line_no, "text_before_feature");
-                    }
-                }
-                None if scenarios == 1 => match step_sentence(line) {
-                    Some(sentence) => {
-                        steps += 1;
-                        if let Step::Unsupported { .. } = Step::parse(sentence) {
-                            problem(line_no, "sentence_not_recognised");
-                        }
-                    }
-                    None => problem(line_no, "not_a_step"),
-                },
-                None => {}
-            }
-        }
-        if scenarios == 0 {
-            problem(0, "no_scenario_line");
-        } else if steps == 0 {
-            problem(0, "no_steps");
-        }
-        problems
+            .collect()
     }
     pub fn json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serializable scenario")

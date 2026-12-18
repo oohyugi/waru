@@ -23,12 +23,15 @@ name = "English"
 feature = ["Feature"]
 background = ["Background"]
 scenario = ["Scenario"]
+example = ["Example"]
+outline = ["Scenario Outline", "Scenario Template"]
+examples = ["Examples", "Scenarios"]
+rule = ["Rule"]
 given = ["Given"]
 when = ["When"]
 then = ["Then"]
 and = ["And"]
 but = ["But"]
-other = ["Examples", "Rule", "Scenario Outline"]
 
 [targets]
 text = ['text "{v}"', '[with ][the ]text "{v}"']
@@ -79,3 +82,10 @@ only_first_scenario = "Only the first Scenario is run"
 text_before_feature = "Text before Feature: is ignored"
 not_a_step = "Not a step: start it with Given, When, Then, And or But (this line is ignored)"
 no_scenario_line = "No Scenario: line"
+argument_not_run = "Doc strings and data tables are kept, but no step uses them yet; the run stops at this step"
+outline_not_run = "Scenario Outline is kept, but not run yet; the run stops at the first step with an example value"
+second_feature = "A second Feature: is ignored"
+background_after_scenario = "Background after a scenario is ignored; the lines below it stay in the scenario above"
+examples_outside_scenario = "Examples outside a scenario are ignored"
+doc_string_unclosed = "Doc string without its closing fence; it runs to the end of the file"
+ragged_table = "This row has another number of cells than the first row"

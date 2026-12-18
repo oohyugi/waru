@@ -6,7 +6,10 @@
 //! waru. (editor rows, recording output, run results). Every pack is accepted
 //! when reading, so a sentence typed in any language becomes the same [`Step`].
 //! Adding a language is adding a pack file to [`BUILT_IN`].
-use crate::scenario::{Direction, Match, Selector, Step};
+use crate::{
+    gherkin::StepKeyword,
+    scenario::{Direction, Match, Selector, Step},
+};
 use regex::{Captures, Regex};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{collections::HashMap, sync::LazyLock};
@@ -221,12 +224,23 @@ pub struct Keywords {
     pub feature: Vec<String>,
     pub background: Vec<String>,
     pub scenario: Vec<String>,
+    /// `Example`, the other name of `Scenario`; a pack without its own writes `Example`.
+    #[serde(default)]
+    pub example: Vec<String>,
+    /// `Scenario Outline` and `Scenario Template`.
+    #[serde(default)]
+    pub outline: Vec<String>,
+    /// `Examples` and `Scenarios`.
+    #[serde(default)]
+    pub examples: Vec<String>,
+    #[serde(default)]
+    pub rule: Vec<String>,
     pub given: Vec<String>,
     pub when: Vec<String>,
     pub then: Vec<String>,
     pub and: Vec<String>,
     pub but: Vec<String>,
-    /// Other Gherkin words that must not start a description line.
+    /// Other words that must not start a description line.
     #[serde(default)]
     pub other: Vec<String>,
 }
@@ -240,6 +254,20 @@ impl Keywords {
     pub fn scenario(&self) -> &str {
         &self.scenario[0]
     }
+    pub fn example(&self) -> &str {
+        self.example.first().map_or("Example", String::as_str)
+    }
+    pub fn outline(&self) -> &str {
+        self.outline
+            .first()
+            .map_or("Scenario Outline", String::as_str)
+    }
+    pub fn examples(&self) -> &str {
+        self.examples.first().map_or("Examples", String::as_str)
+    }
+    pub fn rule(&self) -> &str {
+        self.rule.first().map_or("Rule", String::as_str)
+    }
     pub fn given(&self) -> &str {
         &self.given[0]
     }
@@ -252,10 +280,39 @@ impl Keywords {
     pub fn and(&self) -> &str {
         &self.and[0]
     }
+    pub fn but(&self) -> &str {
+        &self.but[0]
+    }
+    /// The written word of a step keyword; `*` for [`StepKeyword::Star`],
+    /// nothing for a line without one.
+    pub fn step(&self, keyword: StepKeyword) -> &str {
+        match keyword {
+            StepKeyword::Given => self.given(),
+            StepKeyword::When => self.when(),
+            StepKeyword::Then => self.then(),
+            StepKeyword::And => self.and(),
+            StepKeyword::But => self.but(),
+            StepKeyword::Star => "*",
+            StepKeyword::Missing => "",
+        }
+    }
     fn steps(&self) -> impl Iterator<Item = &String> {
         [&self.given, &self.when, &self.then, &self.and, &self.but]
             .into_iter()
             .flatten()
+    }
+    fn sections(&self) -> impl Iterator<Item = (Section, &String)> {
+        [
+            (Section::Feature, &self.feature),
+            (Section::Background, &self.background),
+            (Section::Scenario, &self.scenario),
+            (Section::Example, &self.example),
+            (Section::Outline, &self.outline),
+            (Section::Examples, &self.examples),
+            (Section::Rule, &self.rule),
+        ]
+        .into_iter()
+        .flat_map(|(s, words)| words.iter().map(move |w| (s, w)))
     }
 }
 
@@ -265,31 +322,46 @@ pub(crate) enum Section {
     Feature,
     Background,
     Scenario,
+    Example,
+    Outline,
+    Examples,
+    Rule,
 }
 /// `Feature: Login` → (Feature, "Login", EN); `Fitur: Login` → (…, ID).
 pub(crate) fn section(line: &str) -> Option<(Section, &str, Lang)> {
     Lang::all().find_map(|lang| {
-        let k = lang.keywords();
-        [
-            (Section::Feature, &k.feature),
-            (Section::Background, &k.background),
-            (Section::Scenario, &k.scenario),
-        ]
-        .into_iter()
-        .flat_map(|(s, words)| words.iter().map(move |w| (s, w)))
-        .find_map(|(section, word)| {
+        lang.keywords().sections().find_map(|(section, word)| {
             let rest = line.strip_prefix(word.as_str())?.strip_prefix(':')?;
             Some((section, rest.trim(), lang))
         })
     })
 }
-/// A step line in any language: the sentence after its keyword.
-pub(crate) fn step_sentence(line: &str) -> Option<&str> {
+/// A step line in any language: its keyword and the sentence after it.
+pub(crate) fn step_line(line: &str) -> Option<(StepKeyword, &str)> {
     static KEYWORD: LazyLock<Regex> = LazyLock::new(|| {
         let words = alternation(PACKS.iter().flat_map(|p| p.keywords.steps()));
-        Regex::new(&format!(r"^(?:{words}|\*)\s+(.*)$")).unwrap()
+        Regex::new(&format!(r"^({words}|\*)\s+(.*)$")).unwrap()
     });
-    KEYWORD.captures(line).map(|c| c.get(1).unwrap().as_str())
+    let c = KEYWORD.captures(line)?;
+    let word = c.get(1).unwrap().as_str();
+    let keyword = if word == "*" {
+        StepKeyword::Star
+    } else {
+        PACKS.iter().find_map(|p| {
+            let k = &p.keywords;
+            [
+                (&k.given, StepKeyword::Given),
+                (&k.when, StepKeyword::When),
+                (&k.then, StepKeyword::Then),
+                (&k.and, StepKeyword::And),
+                (&k.but, StepKeyword::But),
+            ]
+            .into_iter()
+            .find(|(words, _)| words.iter().any(|w| w == word))
+            .map(|(_, keyword)| keyword)
+        })?
+    };
+    Some((keyword, c.get(2).unwrap().as_str()))
 }
 /// Whether a description line would read as Gherkin and must be escaped.
 pub(crate) fn reserved(line: &str) -> bool {
@@ -297,9 +369,7 @@ pub(crate) fn reserved(line: &str) -> bool {
         let words = alternation(PACKS.iter().flat_map(|p| {
             let k = &p.keywords;
             k.steps()
-                .chain(&k.feature)
-                .chain(&k.background)
-                .chain(&k.scenario)
+                .chain(k.sections().map(|(_, w)| w))
                 .chain(&k.other)
         }));
         Regex::new(&format!(r"^(?:{words}|\*|#|@)")).unwrap()

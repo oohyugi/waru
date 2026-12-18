@@ -12,10 +12,11 @@
 //! [`FeatureDoc::apply_draft`].
 use crate::{
     InspectError, Result,
+    gherkin::{self, Document, StepArgument},
     project::Project,
     scenario::{
-        AppBinding, FeatureDraft, Lang, Scenario, Section, push_description, push_popups,
-        push_steps, section, single_line, step_sentence, translate_popup, translate_step,
+        AppBinding, FeatureDraft, Lang, Scenario, ScenarioExtra, background_node,
+        escaped_description, non_empty, scenario_node, translate_popup, translate_step,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,10 @@ pub struct ScenarioDoc {
     pub platforms: Vec<Platform>,
     /// Other tags (`@smoke`, …), kept as written.
     pub tags: Vec<String>,
+    /// Kind, description, step arguments and examples.
+    pub extra: ScenarioExtra,
+    /// The index of its [`FeatureExtra::rules`] entry, if it is under a `Rule:`.
+    pub rule: Option<usize>,
 }
 impl ScenarioDoc {
     pub fn is_draft(&self) -> bool {
@@ -149,6 +154,30 @@ pub struct FeatureDoc {
     /// Background popup rules, shared by every scenario.
     pub popups: Vec<String>,
     pub scenarios: Vec<ScenarioDoc>,
+    /// Everything else the file holds, kept as read.
+    pub extra: FeatureExtra,
+}
+/// What a feature holds besides its title, acceptance criteria, popup rules and
+/// scenarios. The runner does not use it yet; it is kept so saving loses nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeatureExtra {
+    /// Tags above `Feature:`.
+    pub tags: Vec<String>,
+    pub background_name: String,
+    pub background_description: Vec<String>,
+    /// Doc string or data table of each popup rule, by index.
+    pub popup_arguments: Vec<Option<StepArgument>>,
+    /// `Rule:` sections; their scenarios point here with [`ScenarioDoc::rule`].
+    pub rules: Vec<RuleHead>,
+}
+/// A `Rule:` without its scenarios. Steps of its background are in English.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleHead {
+    pub comments: Vec<String>,
+    pub tags: Vec<String>,
+    pub name: String,
+    pub description: Vec<String>,
+    pub background: Option<gherkin::Background>,
 }
 impl FeatureDoc {
     pub fn new(title: &str, acceptance_criteria: &str) -> Self {
@@ -162,55 +191,65 @@ impl FeatureDoc {
     /// new id, which is written at the next save.
     pub fn parse(text: &str) -> Self {
         let mut doc = Self::default();
-        // Tags of the next `Skenario:`.
-        let mut tags: Vec<String> = vec![];
-        let mut in_background = false;
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if line.starts_with('@') {
-                tags.extend(line.split_whitespace().map(str::to_string));
-                continue;
-            }
-            let header = section(line);
-            if let Some((Section::Feature, name, _)) = header {
-                tags.clear();
-                doc.feature = name.into();
-            } else if let Some((Section::Background, ..)) = header {
-                in_background = doc.scenarios.is_empty();
-            } else if let Some((Section::Scenario, name, _)) = header {
-                in_background = false;
-                let (mut id, mut platforms, mut others) = (None, vec![], vec![]);
-                for tag in tags.drain(..) {
-                    if let Some(value) = tag.strip_prefix(ID_TAG).filter(|v| !v.is_empty()) {
-                        id = Some(value.to_string());
-                    } else if let Some(platform) = Platform::from_tag(&tag) {
-                        platforms.push(platform);
-                    } else if !others.contains(&tag) {
-                        others.push(tag);
+        let Some(feature) = gherkin::parse(text).document.feature else {
+            return doc;
+        };
+        doc.feature = feature.name.clone();
+        doc.description = non_empty(&feature.description);
+        doc.extra.tags = feature.tags.clone();
+        if let Some(background) = &feature.background {
+            doc.popups = background
+                .steps
+                .iter()
+                .map(|s| translate_popup(&s.text, Lang::EN))
+                .collect();
+            doc.extra.popup_arguments = crate::scenario::arguments(&background.steps);
+            doc.extra.background_name = background.name.clone();
+            doc.extra.background_description = background.description.clone();
+        }
+        doc.extra.rules = feature
+            .rules
+            .iter()
+            .map(|r| RuleHead {
+                comments: r.comments.clone(),
+                tags: r.tags.clone(),
+                name: r.name.clone(),
+                description: r.description.clone(),
+                background: r.background.clone().map(|mut b| {
+                    for step in &mut b.steps {
+                        step.text = translate_step(&step.text, Lang::EN);
                     }
-                }
-                let id = id
-                    .filter(|id| doc.scenarios.iter().all(|s| s.id != *id))
-                    .unwrap_or_else(|| doc.unused_id());
-                doc.scenarios.push(ScenarioDoc {
-                    id,
-                    title: name.into(),
-                    steps: vec![],
-                    platforms: normalized(&platforms),
-                    tags: others,
-                });
-            } else {
-                let sentence = step_sentence(line).unwrap_or(line);
-                if in_background {
-                    doc.popups.push(translate_popup(sentence, Lang::EN));
-                } else if let Some(scenario) = doc.scenarios.last_mut() {
-                    scenario.steps.push(translate_step(sentence, Lang::EN));
-                } else if !doc.feature.is_empty() {
-                    doc.description.push(line.into());
+                    b
+                }),
+            })
+            .collect();
+        for (rule, scenario) in feature.all_scenarios() {
+            let (mut id, mut platforms, mut others) = (None, vec![], vec![]);
+            for tag in &scenario.tags {
+                if let Some(value) = tag.strip_prefix(ID_TAG).filter(|v| !v.is_empty()) {
+                    id = Some(value.to_string());
+                } else if let Some(platform) = Platform::from_tag(tag) {
+                    platforms.push(platform);
+                } else if !others.contains(tag) {
+                    others.push(tag.clone());
                 }
             }
+            let id = id
+                .filter(|id| doc.scenarios.iter().all(|s| s.id != *id))
+                .unwrap_or_else(|| doc.unused_id());
+            doc.scenarios.push(ScenarioDoc {
+                id,
+                title: scenario.name.clone(),
+                steps: scenario
+                    .steps
+                    .iter()
+                    .map(|s| translate_step(&s.text, Lang::EN))
+                    .collect(),
+                platforms: normalized(&platforms),
+                tags: others,
+                extra: ScenarioExtra::of(scenario),
+                rule,
+            });
         }
         doc
     }
@@ -220,43 +259,73 @@ impl FeatureDoc {
     }
     /// The feature in `lang`, to read or share; only English is saved.
     pub fn compose_in(&self, lang: Lang) -> String {
-        let k = lang.keywords();
-        let mut out = format!(
-            "# language: {}\n# {}\n{}: {}\n",
-            lang.code(),
-            lang.msg("file_managed"),
-            k.feature(),
-            single_line(self.feature.trim())
-        );
-        push_description(&mut out, &self.description);
         let popups: Vec<_> = self
             .popups
             .iter()
             .map(|s| translate_popup(s, lang))
             .collect();
-        push_popups(&mut out, &popups, lang);
+        let mut feature = gherkin::Feature {
+            comments: vec![lang.msg("file_managed").into()],
+            tags: self.extra.tags.clone(),
+            name: self.feature.trim().into(),
+            description: escaped_description(&self.description),
+            background: background_node(
+                &popups,
+                &self.extra.popup_arguments,
+                self.extra.background_name.clone(),
+                self.extra.background_description.clone(),
+                lang,
+            ),
+            rules: self
+                .extra
+                .rules
+                .iter()
+                .map(|r| gherkin::Rule {
+                    comments: r.comments.clone(),
+                    tags: r.tags.clone(),
+                    name: r.name.clone(),
+                    description: r.description.clone(),
+                    background: r.background.clone().map(|mut b| {
+                        for step in &mut b.steps {
+                            step.text = translate_step(&step.text, lang);
+                        }
+                        b
+                    }),
+                    ..gherkin::Rule::default()
+                })
+                .collect(),
+            ..gherkin::Feature::default()
+        };
         for scenario in &self.scenarios {
             let mut tags = vec![format!("{ID_TAG}{}", scenario.id)];
             tags.extend(scenario.platforms.iter().map(|p| format!("@{}", p.key())));
             tags.extend(scenario.tags.iter().cloned());
-            out.push_str(&format!(
-                "\n  {}\n  {}: {}\n",
-                tags.join(" "),
-                k.scenario(),
-                single_line(scenario.title.trim())
-            ));
+            let steps: Vec<_> = scenario
+                .steps
+                .iter()
+                .map(|s| translate_step(s, lang))
+                .collect();
+            let mut node = scenario_node(
+                scenario.title.trim().into(),
+                tags,
+                &steps,
+                &scenario.extra,
+                lang,
+            );
             if scenario.is_draft() {
-                out.push_str(&format!("    # {}\n", lang.msg("draft_comment")));
-            } else {
-                let steps: Vec<_> = scenario
-                    .steps
-                    .iter()
-                    .map(|s| translate_step(s, lang))
-                    .collect();
-                push_steps(&mut out, &steps, lang);
+                node.trailing = vec![lang.msg("draft_comment").into()];
+            }
+            match scenario.rule.and_then(|r| feature.rules.get_mut(r)) {
+                Some(rule) => rule.scenarios.push(node),
+                None => feature.scenarios.push(node),
             }
         }
-        out
+        Document {
+            language: Some(lang),
+            feature: Some(feature),
+            comments: vec![],
+        }
+        .compose(lang)
     }
     fn unused_id(&self) -> String {
         loop {
@@ -279,12 +348,17 @@ impl FeatureDoc {
     pub fn add_scenario(&mut self, title: &str) -> Result<String> {
         let title = clean_title(title)?;
         let id = self.unused_id();
+        // Gherkin puts scenarios outside a rule before the first rule, so a new
+        // scenario at the end joins the last scenario's rule.
+        let rule = self.scenarios.last().and_then(|s| s.rule);
         self.scenarios.push(ScenarioDoc {
             id: id.clone(),
             title,
             steps: vec![],
             platforms: vec![],
             tags: vec![],
+            extra: ScenarioExtra::default(),
+            rule,
         });
         Ok(id)
     }
@@ -331,6 +405,8 @@ impl FeatureDoc {
             popups: self.popups.clone(),
             steps: scenario.steps.clone(),
             lang: Lang::EN,
+            extra: scenario.extra.clone(),
+            popup_arguments: self.extra.popup_arguments.clone(),
         })
     }
     /// Takes an edited draft back (any language; kept in English): its title and
@@ -342,9 +418,11 @@ impl FeatureDoc {
         self.feature = draft.feature.trim().into();
         self.description = draft.description.clone();
         self.popups = draft.popups.clone();
+        self.extra.popup_arguments = draft.popup_arguments.clone();
         let scenario = &mut self.scenarios[index];
         scenario.title = draft.title.trim().into();
         scenario.steps = draft.steps.clone();
+        scenario.extra = draft.extra.clone();
         Ok(())
     }
 }
