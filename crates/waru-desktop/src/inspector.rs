@@ -980,6 +980,18 @@ impl Render for Inspector {
                             },
                         )),
                     )
+                    .when(
+                        self.serial
+                            .as_ref()
+                            .is_some_and(|serial| waru_ios::is_ios(serial)),
+                        |bar| {
+                            bar.child(
+                                text("Drop Simulator .app to install")
+                                    .text_xs()
+                                    .text_color(rgb(MUTED)),
+                            )
+                        },
+                    )
                     .child(div().flex_1())
                     .child(
                         div().flex().gap_2().flex_none().child(
