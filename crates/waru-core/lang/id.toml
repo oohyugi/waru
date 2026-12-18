@@ -9,14 +9,17 @@ name = "Bahasa Indonesia"
 
 [keywords]
 feature = ["Fitur"]
-background = ["Latar", "Dasar"]
+background = ["Latar", "Dasar", "Latar Belakang"]
 scenario = ["Skenario"]
+outline = ["Skenario Konsep", "Skenario konsep", "Garis-Besar Skenario"]
+examples = ["Contoh", "Misal"]
+rule = ["Aturan", "Rule"]
 given = ["Diasumsikan", "Dengan"]
 when = ["Ketika"]
 then = ["Maka"]
 and = ["Dan"]
 but = ["Tapi"]
-other = ["Contoh", "Setelah"]
+other = ["Setelah"]
 
 [targets]
 text = ['teks "{v}"', '[dengan ]teks "{v}"']
@@ -67,3 +70,10 @@ only_first_scenario = "Hanya Skenario pertama yang dijalankan"
 text_before_feature = "Teks sebelum Fitur: diabaikan"
 not_a_step = "Bukan langkah: awali dengan Diasumsikan, Ketika, Maka, Dan atau Tapi (baris ini diabaikan)"
 no_scenario_line = "Tidak ada baris Skenario:"
+argument_not_run = "Doc string dan tabel data disimpan, tapi belum dipakai langkah mana pun; run berhenti di langkah ini"
+outline_not_run = "Skenario Konsep disimpan, tapi belum bisa dijalankan; run berhenti di langkah pertama yang memakai nilai contoh"
+second_feature = "Fitur: kedua diabaikan"
+background_after_scenario = "Latar setelah skenario diabaikan; baris di bawahnya tetap ikut skenario di atasnya"
+examples_outside_scenario = "Contoh di luar skenario diabaikan"
+doc_string_unclosed = "Doc string tanpa penutup; isinya dibaca sampai akhir file"
+ragged_table = "Jumlah sel baris ini beda dengan baris pertama"

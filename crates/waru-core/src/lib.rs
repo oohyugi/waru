@@ -1,4 +1,5 @@
 pub mod feature;
+pub mod gherkin;
 pub mod lang;
 pub mod library;
 pub mod live;

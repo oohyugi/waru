@@ -5,8 +5,9 @@
 use super::*;
 use gpui_component::input::{Input as TextField, InputEvent};
 use waru_core::{
+    gherkin::{self, StepArgument},
     replay::Outcome,
-    scenario::{FeatureDraft, RowCheck, Scenario, Step},
+    scenario::{FeatureDraft, RowCheck, Scenario, ScenarioExtra, Step},
 };
 
 /// Editable rows of the saved scenario.
@@ -17,6 +18,10 @@ pub(super) struct ScenarioRows {
     pub description: Option<Entity<InputState>>,
     pub popups: Vec<Entity<InputState>>,
     pub steps: Vec<Entity<InputState>>,
+    /// Kept as loaded (kind, description, examples); its step arguments and
+    /// `popup_arguments` follow the rows as they are added, removed or moved.
+    pub extra: ScenarioExtra,
+    pub popup_arguments: Vec<Option<StepArgument>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,6 +124,8 @@ impl Inspector {
             description: Some(description),
             popups,
             steps,
+            extra: draft.extra.clone(),
+            popup_arguments: draft.popup_arguments.clone(),
         };
     }
     fn rows_of(&self, kind: RowKind) -> &Vec<Entity<InputState>> {
@@ -131,6 +138,12 @@ impl Inspector {
         match kind {
             RowKind::Popup => &mut self.scenario_rows.popups,
             RowKind::Step => &mut self.scenario_rows.steps,
+        }
+    }
+    fn arguments_of_mut(&mut self, kind: RowKind) -> &mut Vec<Option<StepArgument>> {
+        match kind {
+            RowKind::Popup => &mut self.scenario_rows.popup_arguments,
+            RowKind::Step => &mut self.scenario_rows.extra.arguments,
         }
     }
     /// Adds an empty row at `index` and puts the cursor in it.
@@ -149,6 +162,7 @@ impl Inspector {
         let rows = self.rows_of_mut(kind);
         let index = index.min(rows.len());
         rows.insert(index, input);
+        gherkin::insert_argument(self.arguments_of_mut(kind), index);
         cx.notify();
     }
     fn remove_row(&mut self, kind: RowKind, index: usize, cx: &mut Context<Self>) {
@@ -158,6 +172,7 @@ impl Inspector {
         let rows = self.rows_of_mut(kind);
         if index < rows.len() {
             rows.remove(index);
+            gherkin::remove_argument(self.arguments_of_mut(kind), index);
         }
         cx.notify();
     }
@@ -173,6 +188,7 @@ impl Inspector {
         };
         if let Some(other) = other.filter(|o| *o < rows.len()) {
             rows.swap(index, other);
+            gherkin::swap_arguments(&mut self.scenario_rows.extra.arguments, index, other);
         }
         cx.notify();
     }
@@ -191,6 +207,8 @@ impl Inspector {
             popups: rows.popups.iter().map(value).collect(),
             steps: rows.steps.iter().map(value).collect(),
             lang: self.lang(),
+            extra: rows.extra.clone(),
+            popup_arguments: rows.popup_arguments.clone(),
         }
     }
     /// The file text the current edits would save.
