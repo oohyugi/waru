@@ -27,3 +27,6 @@ opt-level = 3
 
 [profile.dev.package.image]
 opt-level = 2
+
+[profile.dev.package.waru-ios]
+opt-level = 3

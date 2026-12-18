@@ -1,6 +1,6 @@
 [package]
 name = "waru-ios"
-description = "iOS Simulator driver for waru.: simctl, idb, Live, replay"
+description = "iOS Simulator driver for waru.: simctl, idb_companion gRPC, Live, replay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -66,7 +66,7 @@ The project list lives in `~/Library/Application Support/waru/projects.json`.
 | --- | --- | --- |
 | Android Emulator | yes (native emulator gRPC) | yes |
 | Physical Android device | run through `adb` (only tested on the emulator so far) | yes |
-| iOS Simulator | yes (idb) | yes |
+| iOS Simulator | yes (idb_companion, bundled) | yes |
 | Physical iPhone, Web | not yet | not yet |
 
 Android emulators can be created, started without an extra window, edited and deleted from the **Emulators** panel. iOS Simulators are managed from the same target picker. Only one emulator or simulator is active at a time; the others are stopped before switching. An iOS Simulator `.app` build can be installed by dropping it onto the window.
@@ -77,11 +77,17 @@ Requirements:
 
 - macOS with Xcode (Metal toolchain) and stable Rust.
 - Android: SDK Platform Tools, Emulator and Command-line Tools.
-- iOS: an iOS runtime in Xcode, plus [idb and its companion](https://fbidb.io/docs/idb/ui/).
+- iOS: an iOS runtime in Xcode. The packaged app carries [idb_companion](https://fbidb.io) inside, so nothing else is installed. When running from source, `brew install facebook/fb/idb-companion` once (the Python `idb` client is not needed).
 - FFmpeg for video evidence.
 
 ```sh
 cargo run -p waru-desktop
+```
+
+To build `target/release/waru.app` with idb_companion inside (set `CODESIGN_IDENTITY` to sign for distribution):
+
+```sh
+scripts/bundle-macos.sh
 ```
 
 On first launch waru. creates a **Default** project in `~/Documents/waru/Default`. Older recordings in `./recordings` are moved into it.
@@ -102,7 +108,7 @@ cargo run -p waru-desktop -- --probe-live <serial>
 
 | Variable | Purpose |
 | --- | --- |
-| `WARU_ADB`, `WARU_IDB`, `WARU_XCRUN`, `WARU_FFMPEG` | location of external tools |
+| `WARU_ADB`, `WARU_IDB_COMPANION`, `WARU_XCRUN`, `WARU_FFMPEG` | location of external tools |
 | `WARU_CONFIG_DIR` | another location for the project list and emulator profiles |
 | `WARU_OUTPUT` | force a recording folder |
 | `WARU_INPUT_n` | value of a password field (`<INPUT_n>`) during replay |
@@ -143,7 +149,7 @@ cargo test -p waru-ios real_simulator_lifecycle -- --ignored --nocapture
 
 - `crates/waru-core`: project, feature and scenario model (Gherkin), replay runner, recording sessions.
 - `crates/waru-android`: ADB, hierarchy helper, emulator/AVD, Live gRPC, Android replay driver.
-- `crates/waru-ios`: simctl, idb, Live and replay driver for the iOS Simulator.
+- `crates/waru-ios`: simctl, idb_companion gRPC, Live and replay driver for the iOS Simulator.
 - `crates/waru-desktop`: the GPUI app: projects, Features sidebar, preview, Record, Scenario, Evidence.
 
 More: [Gherkin standard](docs/gherkin-standard.md) ([Bahasa Indonesia](docs/gherkin-standard.id.md)), [MVP 0 architecture](mvp-0-architecture.md), [MVP 0 verification](mvp-0-verification.md).
