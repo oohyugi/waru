@@ -46,6 +46,7 @@ impl Inspector {
     pub(super) fn can_run_scenario(&self) -> bool {
         !self.demo
             && self.serial.is_some()
+            && self.install_job.is_none()
             && self.target_switch.is_none()
             && self.simulators.job.is_none()
             && self.emulators.job.is_none()

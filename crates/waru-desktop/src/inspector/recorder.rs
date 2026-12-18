@@ -99,7 +99,11 @@ pub(super) fn finalize(
 pub(super) const SESSION_FIELD_W: f32 = 285.;
 impl Inspector {
     pub(super) fn start_recording(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.recording.is_some() || self.record_pending || self.saving {
+        if self.recording.is_some()
+            || self.record_pending
+            || self.saving
+            || self.install_job.is_some()
+        {
             return;
         }
         let evidence_only = self.evidence_only;
@@ -1002,6 +1006,7 @@ impl Inspector {
         self.recording.is_none()
             && !self.record_pending
             && !self.saving
+            && self.install_job.is_none()
             && !self.replay_running()
             && self.live_ready()
     }
