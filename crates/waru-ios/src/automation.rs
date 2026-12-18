@@ -1,4 +1,4 @@
-use crate::IosInspector;
+use crate::{IosInspector, proto};
 use std::time::{Duration, Instant};
 use waru_core::{
     replay::{AppDriver, Element, Key, Screen},
@@ -11,15 +11,13 @@ pub struct IosDriver {
     pub serial: String,
 }
 impl IosDriver {
-    fn command(&self, args: &[&str], cancel: &Cancellation) -> Result<()> {
-        self.inspector
-            .command(
-                &self.serial,
-                args,
-                cancel,
-                Instant::now() + Duration::from_secs(30),
-            )
-            .map(drop)
+    fn hid(&self, events: Vec<proto::HidEvent>, cancel: &Cancellation) -> Result<()> {
+        self.inspector.hid(
+            &self.serial,
+            events,
+            cancel,
+            Instant::now() + Duration::from_secs(30),
+        )
     }
     pub(crate) fn gesture(
         &self,
@@ -33,23 +31,25 @@ impl IosDriver {
             cancel,
             Instant::now() + Duration::from_secs(10),
         )?;
+        // Pixels to points, the unit the companion's HID expects.
         let point = |(x, y): (f32, f32)| {
             (
-                (x / geometry.scale).round().to_string(),
-                (y / geometry.scale).round().to_string(),
+                (x / geometry.scale).round() as f64,
+                (y / geometry.scale).round() as f64,
             )
         };
         let (x, y) = point(from);
-        let (tx, ty) = point(to);
-        let duration = duration.clamp(0.05, 8.).to_string();
-        if (from.0 - to.0).abs() + (from.1 - to.1).abs() < 12. {
-            self.command(&["ui", "tap", &x, &y, "--duration", &duration], cancel)
+        let duration = duration.clamp(0.05, 8.) as f64;
+        let events = if (from.0 - to.0).abs() + (from.1 - to.1).abs() < 12. {
+            vec![
+                proto::touch(x, y, true),
+                proto::delay(duration),
+                proto::touch(x, y, false),
+            ]
         } else {
-            self.command(
-                &["ui", "swipe", &x, &y, &tx, &ty, "--duration", &duration],
-                cancel,
-            )
-        }
+            vec![proto::swipe((x, y), point(to), duration)]
+        };
+        self.hid(events, cancel)
     }
 }
 impl AppDriver for IosDriver {
@@ -91,11 +91,17 @@ impl AppDriver for IosDriver {
         self.gesture(from, to, 0.4, cancel)
     }
     fn type_text(&self, text: &str, cancel: &Cancellation) -> Result<()> {
-        self.command(&["ui", "text", text], cancel)
+        let events = proto::text(text).map_err(|c| {
+            InspectError::new(
+                "unsupported",
+                format!("Cannot type {c:?} on the iOS Simulator keyboard. Use US keyboard characters."),
+            )
+        })?;
+        self.hid(events, cancel)
     }
     fn press(&self, key: Key, cancel: &Cancellation) -> Result<()> {
         match key {
-            Key::Home => self.command(&["ui", "button", "HOME"], cancel),
+            Key::Home => self.hid(proto::button(proto::BUTTON_HOME).into(), cancel),
             Key::Back => Err(InspectError::new(
                 "unsupported",
                 "iOS has no system Back button. Record a tap on the app's back control or its swipe gesture.",

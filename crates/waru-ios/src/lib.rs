@@ -1,6 +1,9 @@
 //! iOS Simulator adapter. Device identity is namespaced so it cannot collide with ADB.
 mod automation;
+mod companion;
+pub use companion::stop_all as stop_companions;
 mod hid;
+mod proto;
 mod install;
 pub use install::InstalledApp;
 mod hierarchy;
@@ -35,7 +38,8 @@ pub fn udid(serial: &str) -> Result<&str> {
 }
 #[derive(Clone)]
 pub struct IosInspector {
-    pub idb: PathBuf,
+    /// idb_companion binary, bundled with waru. (see `companion::locate`).
+    pub companion: PathBuf,
     pub xcrun: PathBuf,
     owned: Arc<Mutex<Vec<String>>>,
 }
@@ -71,43 +75,84 @@ impl Default for IosInspector {
 impl IosInspector {
     pub fn discover() -> Self {
         Self {
-            idb: std::env::var_os("WARU_IDB")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| {
-                    ["/opt/homebrew/bin/idb", "/usr/local/bin/idb"]
-                        .iter()
-                        .map(PathBuf::from)
-                        .find(|p| p.is_file())
-                        .unwrap_or_else(|| "idb".into())
-                }),
+            companion: companion::locate(),
             xcrun: std::env::var_os("WARU_XCRUN")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| "/usr/bin/xcrun".into()),
             owned: Arc::default(),
         }
     }
-    pub(crate) fn command(
+    /// The gRPC channel to this simulator's companion, starting it if needed.
+    pub(crate) fn channel(&self, serial: &str) -> Result<tonic::transport::Channel> {
+        Ok(companion::get(&self.companion, udid(serial)?)?
+            .channel
+            .clone())
+    }
+    /// One unary companion call. A companion that went away is restarted once.
+    pub(crate) fn call<Req, Res>(
         &self,
         serial: &str,
-        args: &[&str],
+        method: &'static str,
+        request: Req,
         cancel: &Cancellation,
         deadline: Instant,
-    ) -> Result<Vec<u8>> {
-        let mut args: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-        args.extend(["--udid".into(), udid(serial)?.into()]);
-        run(&self.idb, &args, cancel, deadline, 48 * 1024 * 1024).map_err(|e| {
-            if e.code == "spawn" {
-                InspectError::new(
-                    "idb",
-                    format!(
-                        "Cannot start idb at {}. Install idb and its companion, or set WARU_IDB.",
-                        self.idb.display()
-                    ),
-                )
-            } else {
-                e
+    ) -> Result<Res>
+    where
+        Req: prost::Message + Clone + Send + Sync + 'static,
+        Res: prost::Message + Default + Send + Sync + 'static,
+    {
+        let id = udid(serial)?;
+        let what = method.rsplit('/').next().unwrap_or(method);
+        let mut attempt = 0;
+        loop {
+            let channel = self.channel(serial)?;
+            let result = companion::block_on(companion::bounded(
+                companion::unary::<Req, Res>(channel, method, request.clone()),
+                cancel,
+                deadline,
+                what,
+            ));
+            match result {
+                Err(e) if e.code == "idb_offline" && attempt == 0 => {
+                    companion::stop(id);
+                    attempt += 1;
+                }
+                other => return other,
             }
-        })
+        }
+    }
+    /// Sends a finite list of HID events and waits until the companion has performed them.
+    pub(crate) fn hid(
+        &self,
+        serial: &str,
+        events: Vec<proto::HidEvent>,
+        cancel: &Cancellation,
+        deadline: Instant,
+    ) -> Result<()> {
+        let channel = self.channel(serial)?;
+        companion::block_on(companion::bounded(
+            async move {
+                let mut client = tonic::client::Grpc::new(channel);
+                client
+                    .ready()
+                    .await
+                    .map_err(|e| InspectError::new("idb", e.to_string()))?;
+                client
+                    .client_streaming(
+                        tonic::Request::new(tokio_stream::iter(events)),
+                        tonic::codegen::http::uri::PathAndQuery::from_static(
+                            "/idb.CompanionService/hid",
+                        ),
+                        tonic_prost::ProstCodec::<proto::HidEvent, proto::HidResponse>::default(),
+                    )
+                    .await
+                    .map(drop)
+                    .map_err(|s| companion::status_error("ios_hid", s))
+            },
+            cancel,
+            deadline,
+            "iOS input",
+        ))
     }
     pub fn simctl(
         &self,
@@ -162,6 +207,7 @@ impl IosInspector {
             Instant::now() + Duration::from_secs(30),
         )?;
         self.owned.lock().unwrap().retain(|s| s != id);
+        companion::stop(id);
         Ok(())
     }
     pub fn create(
@@ -206,6 +252,7 @@ impl IosInspector {
         for id in ids {
             let _ = self.shutdown(&id, &Cancellation::default());
         }
+        companion::stop_all();
     }
     pub fn geometry(
         &self,
@@ -213,16 +260,24 @@ impl IosInspector {
         cancel: &Cancellation,
         deadline: Instant,
     ) -> Result<Geometry> {
-        let bytes = self.command(serial, &["describe", "--json"], cancel, deadline)?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(json_error)?;
-        let d = &value["screen_dimensions"];
-        let width = d["width"].as_u64().unwrap_or(0) as u32;
-        let height = d["height"].as_u64().unwrap_or(0) as u32;
-        let scale = d["density"].as_f64().unwrap_or(0.) as f32;
+        let response: proto::TargetDescriptionResponse = self.call(
+            serial,
+            "/idb.CompanionService/describe",
+            proto::TargetDescriptionRequest::default(),
+            cancel,
+            deadline,
+        )?;
+        let d = response
+            .target_description
+            .and_then(|t| t.screen_dimensions)
+            .unwrap_or_default();
+        let width = d.width as u32;
+        let height = d.height as u32;
+        let scale = d.density as f32;
         if width == 0 || height == 0 || !scale.is_finite() || scale <= 0. {
             return Err(InspectError::new(
                 "geometry",
-                "idb did not report valid simulator display dimensions",
+                "idb_companion did not report valid simulator display dimensions",
             ));
         }
         Ok(Geometry {
@@ -231,34 +286,23 @@ impl IosInspector {
             scale,
         })
     }
-    pub(crate) fn companion_socket(&self, serial: &str) -> Result<PathBuf> {
-        let bytes = self.command(
-            serial,
-            &["describe", "--json"],
-            &Cancellation::default(),
-            Instant::now() + Duration::from_secs(15),
-        )?;
-        let value: Value = serde_json::from_slice(&bytes).map_err(json_error)?;
-        value["companion_info"]["address"]["path"]
-            .as_str()
-            .map(PathBuf::from)
-            .ok_or_else(|| InspectError::new("idb", "Local companion socket was not reported"))
-    }
     pub fn launchable_apps(&self, serial: &str) -> Result<Vec<(String, String)>> {
-        let bytes = self.command(
+        let response: proto::ListAppsResponse = self.call(
             serial,
-            &["list-apps", "--json"],
+            "/idb.CompanionService/list_apps",
+            proto::ListAppsRequest {
+                suppress_process_state: true,
+            },
             &Cancellation::default(),
             Instant::now() + Duration::from_secs(20),
         )?;
-        let mut apps = Vec::new();
-        for v in serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>() {
-            let v = v.map_err(json_error)?;
-            if let (Some(id), Some(name)) = (v["bundle_id"].as_str(), v["name"].as_str()) {
-                apps.push((id.into(), name.into()));
-            }
-        }
-        apps.sort_by_key(|(_, n): &(String, String)| n.to_lowercase());
+        let mut apps: Vec<(String, String)> = response
+            .apps
+            .into_iter()
+            .filter(|a| !a.bundle_id.is_empty() && !a.name.is_empty())
+            .map(|a| (a.bundle_id, a.name))
+            .collect();
+        apps.sort_by_key(|(_, n)| n.to_lowercase());
         Ok(apps)
     }
 }
@@ -338,13 +382,31 @@ impl DeviceInspector for IosInspector {
         deadline: Instant,
     ) -> Result<Hierarchy> {
         let geometry = self.geometry(serial, cancel, deadline)?;
-        let bytes = self.command(
-            serial,
-            &["ui", "describe-all", "--nested", "--json"],
-            cancel,
-            deadline,
-        )?;
-        parse_hierarchy(&bytes, geometry.scale)
+        loop {
+            let response: Result<proto::AccessibilityInfoResponse> = self.call(
+                serial,
+                "/idb.CompanionService/accessibility_info",
+                proto::AccessibilityInfoRequest {
+                    point: None,
+                    format: proto::ACCESSIBILITY_NESTED,
+                },
+                cancel,
+                deadline,
+            );
+            match response {
+                Ok(response) => return parse_hierarchy(response.json.as_bytes(), geometry.scale),
+                // A freshly started companion may fail its first reads while the simulator's
+                // accessibility service warms up.
+                Err(e)
+                    if e.message.contains("No translation object")
+                        && Instant::now() + Duration::from_millis(300) < deadline
+                        && !cancel.is_cancelled() =>
+                {
+                    std::thread::sleep(Duration::from_millis(300))
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 fn json_error(e: serde_json::Error) -> InspectError {
