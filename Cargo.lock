@@ -6603,6 +6603,7 @@ dependencies = [
 name = "waru-cli"
 version = "0.1.0"
 dependencies = [
+ "image",
  "libc",
  "waru-core",
  "waru-devices",

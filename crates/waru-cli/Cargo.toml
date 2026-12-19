@@ -13,3 +13,4 @@ path = "src/main.rs"
 waru-core = { path = "../waru-core" }
 waru-devices = { path = "../waru-devices" }
 libc = "0.2"
+image.workspace = true
