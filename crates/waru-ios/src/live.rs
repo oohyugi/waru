@@ -19,11 +19,10 @@ impl IosInspector {
         let channel = self.channel(serial)?;
         let width = (geometry.width as f64 * FRAME_SCALE).round() as u32;
         let height = (geometry.height as f64 * FRAME_SCALE).round() as u32;
-        let frame_size = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .filter(|size| *size > 0 && *size <= 32 * 1024 * 1024)
-            .ok_or_else(|| InspectError::new("stream", "Invalid iOS video frame size"))?;
+        let row_bytes = width as usize * 4;
+        if row_bytes == 0 || height == 0 || row_bytes * height as usize > 32 * 1024 * 1024 {
+            return Err(InspectError::new("stream", "Invalid iOS video frame size"));
+        }
         let state = Arc::new(Mutex::new(LiveState::default()));
         let cancel = Cancellation::default();
         let (sender, receiver) = tokio::sync::mpsc::channel(128);
@@ -76,6 +75,10 @@ impl IosInspector {
                     .map_err(|s| companion::status_error("stream", s))?
                     .into_inner();
                 let mut bytes = Vec::new();
+                // The companion sends the pixel buffer as is, so each row may end in padding.
+                // The row length is learnt from the first payload; until then rows are taken
+                // as packed.
+                let mut stride = None;
                 let mut check = tokio::time::interval(Duration::from_millis(20));
                 let mut last_frame = Instant::now();
                 loop {
@@ -100,10 +103,14 @@ impl IosInspector {
                             })) = message.output else {
                                 continue;
                             };
+                            let stride =
+                                *stride.get_or_insert_with(|| row_stride(data.len(), row_bytes, height));
                             bytes.extend_from_slice(&data);
-                            let Some(mut rgba) = take_newest_frame(&mut bytes, frame_size) else {
+                            let Some(padded) = take_newest_frame(&mut bytes, stride * height as usize)
+                            else {
                                 continue;
                             };
+                            let mut rgba = unpad_rows(&padded, row_bytes, stride);
                             for p in rgba.as_chunks_mut::<4>().0 {
                                 p.swap(0, 2);
                             }
@@ -152,6 +159,28 @@ impl IosInspector {
         Ok(handle)
     }
 }
+/// Bytes per row of a frame whose first payload was `first_payload` bytes long: the payload
+/// holds whole frames of `height` rows, each at least `row_bytes` long. Anything else is
+/// taken as packed rows.
+fn row_stride(first_payload: usize, row_bytes: usize, height: u32) -> usize {
+    let height = height as usize;
+    (1..=4)
+        .filter(|frames| first_payload.is_multiple_of(frames * height))
+        .map(|frames| first_payload / (frames * height))
+        .find(|stride| (row_bytes..row_bytes + 256).contains(stride))
+        .unwrap_or(row_bytes)
+}
+/// Drops the padding at the end of each `stride`-long row.
+fn unpad_rows(frame: &[u8], row_bytes: usize, stride: usize) -> Vec<u8> {
+    if stride == row_bytes {
+        return frame.to_vec();
+    }
+    frame
+        .chunks_exact(stride)
+        .flat_map(|row| &row[..row_bytes])
+        .copied()
+        .collect()
+}
 fn take_newest_frame(bytes: &mut Vec<u8>, frame_size: usize) -> Option<Vec<u8>> {
     let complete_frames = bytes.len() / frame_size;
     if complete_frames == 0 {
@@ -175,5 +204,17 @@ mod tests {
         b.extend([10, 11, 12]);
         assert_eq!(take_newest_frame(&mut b, 4).unwrap(), [9, 10, 11, 12]);
         assert!(b.is_empty());
+    }
+    #[test]
+    fn padded_rows_are_learnt_and_dropped() {
+        // A 660-pixel row is 2640 bytes; the companion pads it to 2688.
+        assert_eq!(row_stride(2688 * 1434, 2640, 1434), 2688);
+        assert_eq!(row_stride(2 * 2688 * 1434, 2640, 1434), 2688);
+        assert_eq!(row_stride(2640 * 1434, 2640, 1434), 2640);
+        // A partial payload says nothing about the rows.
+        assert_eq!(row_stride(1000, 2640, 1434), 2640);
+        let frame = [1, 2, 3, 4, 0, 0, 5, 6, 7, 8, 0, 0];
+        assert_eq!(unpad_rows(&frame, 4, 6), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(unpad_rows(&frame[..8], 4, 4), frame[..8]);
     }
 }
