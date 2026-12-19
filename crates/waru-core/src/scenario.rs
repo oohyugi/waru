@@ -324,8 +324,19 @@ pub struct Scenario {
     /// Popups handled whenever they appear (`Background:` / `Latar:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub popups: Vec<PopupRule>,
+    /// How many of `steps` come from the feature's `Background:`; they run
+    /// first, before the scenario's own steps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub background: usize,
+}
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 impl Scenario {
+    /// The scenario's own steps, after those from `Background:`.
+    pub fn own_steps(&self) -> &[Step] {
+        &self.steps[self.background.min(self.steps.len())..]
+    }
     /// What a run of this scenario depends on: its steps, popup rules and app
     /// ids (not its titles). Stored with each run, so a later edit shows the
     /// run as outdated. Stable across builds (FNV-1a, 64 bit), and the same in
@@ -409,16 +420,17 @@ pub struct FeatureDraft {
     pub feature: String,
     pub description: Vec<String>,
     pub title: String,
-    pub popups: Vec<String>,
+    /// `Background:` rows: popup rules and steps shared by every scenario.
+    pub background: Vec<String>,
     pub steps: Vec<String>,
     /// The language rows are written in: English in files, the chosen
     /// language in the editor. Every language is read.
     pub lang: Lang,
     /// What the scenario holds besides its title and sentences.
     pub extra: ScenarioExtra,
-    /// Doc string or data table of each popup row, by index (see
+    /// Doc string or data table of each background row, by index (see
     /// [`ScenarioExtra::arguments`]).
-    pub popup_arguments: Vec<Option<StepArgument>>,
+    pub background_arguments: Vec<Option<StepArgument>>,
 }
 /// What a scenario holds besides its title and step sentences, kept as read so
 /// that saving loses nothing. The runner does not use it yet: a step with an
@@ -490,14 +502,21 @@ pub fn translate_step(sentence: &str, lang: Lang) -> String {
 pub fn translate_popup(sentence: &str, lang: Lang) -> String {
     PopupRule::parse(sentence).map_or_else(|| sentence.trim().to_string(), |r| r.sentence_in(lang))
 }
+/// A `Background:` row in `lang`: a popup rule, else a step sentence.
+pub fn translate_background(sentence: &str, lang: Lang) -> String {
+    match PopupRule::parse(sentence) {
+        Some(rule) => rule.sentence_in(lang),
+        None => translate_step(sentence, lang),
+    }
+}
 impl FeatureDraft {
     /// The same draft with its rows in `lang` (English to save it).
     pub fn translated(&self, lang: Lang) -> Self {
         Self {
-            popups: self
-                .popups
+            background: self
+                .background
                 .iter()
-                .map(|s| translate_popup(s, lang))
+                .map(|s| translate_background(s, lang))
                 .collect(),
             steps: self.steps.iter().map(|s| translate_step(s, lang)).collect(),
             lang,
@@ -517,8 +536,8 @@ impl FeatureDraft {
         draft.feature = feature.name.clone();
         draft.description = non_empty(&feature.description);
         if let Some(background) = &feature.background {
-            draft.popups = background.steps.iter().map(|s| s.text.clone()).collect();
-            draft.popup_arguments = arguments(&background.steps);
+            draft.background = background.steps.iter().map(|s| s.text.clone()).collect();
+            draft.background_arguments = arguments(&background.steps);
         }
         if let Some((_, scenario)) = feature.all_scenarios().next() {
             draft.title = scenario.name.clone();
@@ -527,21 +546,26 @@ impl FeatureDraft {
         }
         draft
     }
-    /// The keyword and any problem for each popup rule.
-    pub fn check_popups(&self) -> Vec<RowCheck> {
-        self.popups
+    /// The keyword and any problem for each `Background:` row: a popup rule,
+    /// or a step run before every scenario.
+    pub fn check_background(&self) -> Vec<RowCheck> {
+        let k = self.lang.keywords();
+        self.background
             .iter()
+            .zip(background_keywords(&self.background))
             .enumerate()
-            .map(|(i, s)| {
-                let k = self.lang.keywords();
-                let keyword = if i == 0 { k.given() } else { k.and() };
-                if PopupRule::parse(s).is_some() {
-                    RowCheck::Ok { keyword }
-                } else {
-                    RowCheck::Problem {
+            .map(|(i, (s, keyword))| {
+                let keyword = k.step(keyword);
+                let argument = self
+                    .background_arguments
+                    .get(i)
+                    .is_some_and(Option::is_some);
+                match background_problem(s, argument) {
+                    None => RowCheck::Ok { keyword },
+                    Some(key) => RowCheck::Problem {
                         keyword,
-                        message: self.lang.msg("popup_not_recognised"),
-                    }
+                        message: self.lang.msg(key),
+                    },
                 }
             })
             .collect()
@@ -593,8 +617,8 @@ impl FeatureDraft {
                 name: self.feature.clone(),
                 description: escaped_description(&self.description),
                 background: background_node(
-                    &self.popups,
-                    &self.popup_arguments,
+                    &self.background,
+                    &self.background_arguments,
                     String::new(),
                     vec![],
                     lang,
@@ -653,18 +677,43 @@ pub(crate) fn escaped_description(description: &[String]) -> Vec<String> {
 /// `When` for actions, `Then` for expected results, `And` for each following
 /// step of the same kind.
 pub(crate) fn step_keywords(steps: &[String]) -> Vec<StepKeyword> {
+    keywords(steps, false)
+}
+/// Keywords of `Background:` rows: a popup rule reads as a precondition.
+pub(crate) fn background_keywords(rows: &[String]) -> Vec<StepKeyword> {
+    keywords(rows, true)
+}
+/// Why a `Background:` row would not run as intended (a message key).
+pub(crate) fn background_problem(row: &str, has_argument: bool) -> Option<&'static str> {
+    if row.trim().is_empty() {
+        return Some("empty_step");
+    }
+    if PopupRule::parse(row).is_some() {
+        return None;
+    }
+    if has_argument {
+        return Some("argument_not_run");
+    }
+    match Step::parse(row) {
+        Step::Unsupported { .. } => Some("background_not_recognised"),
+        step if step.is_outcome() => Some("background_outcome"),
+        _ => None,
+    }
+}
+fn keywords(steps: &[String], popup_rules_first: bool) -> Vec<StepKeyword> {
     let mut previous: Option<u8> = None;
     steps
         .iter()
         .map(|s| {
             let step = Step::parse(s);
-            let kind = if step.is_precondition() {
-                0
-            } else if step.is_outcome() {
-                2
-            } else {
-                1
-            };
+            let kind =
+                if step.is_precondition() || (popup_rules_first && PopupRule::parse(s).is_some()) {
+                    0
+                } else if step.is_outcome() {
+                    2
+                } else {
+                    1
+                };
             let keyword = match (previous == Some(kind), kind) {
                 (true, _) => StepKeyword::And,
                 (false, 0) => StepKeyword::Given,
@@ -676,38 +725,47 @@ pub(crate) fn step_keywords(steps: &[String]) -> Vec<StepKeyword> {
         })
         .collect()
 }
-/// The background of popup rules (and its name and description, if any).
+/// The `Background:` block (and its name and description, if any).
 pub(crate) fn background_node(
-    popups: &[String],
-    popup_arguments: &[Option<StepArgument>],
+    rows: &[String],
+    arguments: &[Option<StepArgument>],
     name: String,
     description: Vec<String>,
     lang: Lang,
 ) -> Option<gherkin::Background> {
-    let steps: Vec<StepNode> = popups
+    let kept: Vec<(usize, String)> = rows
         .iter()
         .enumerate()
         .filter(|(_, s)| !s.trim().is_empty())
-        .enumerate()
-        .map(|(n, (i, rule))| StepNode {
-            keyword: if n == 0 {
-                StepKeyword::Given
-            } else {
-                StepKeyword::And
+        .map(|(i, s)| (i, single_line(s.trim())))
+        .collect();
+    let sentences: Vec<String> = kept.iter().map(|(_, s)| s.clone()).collect();
+    let steps: Vec<StepNode> = kept
+        .iter()
+        .zip(background_keywords(&sentences))
+        .map(|((i, row), keyword)| StepNode {
+            comments: match PopupRule::parse(row) {
+                Some(_) => vec![],
+                None => Step::parse(row)
+                    .review_note(lang)
+                    .map(|note| vec![note.to_string()])
+                    .unwrap_or_default(),
             },
-            text: single_line(rule.trim()),
-            argument: popup_arguments.get(i).cloned().flatten(),
+            keyword,
+            text: row.clone(),
+            argument: arguments.get(*i).cloned().flatten(),
             ..StepNode::default()
         })
         .collect();
     if steps.is_empty() && name.is_empty() && description.is_empty() {
         return None;
     }
+    let has_popup_rules = sentences.iter().any(|s| PopupRule::parse(s).is_some());
     Some(gherkin::Background {
-        comments: if steps.is_empty() {
-            vec![]
-        } else {
+        comments: if has_popup_rules {
             vec![lang.msg("popups_comment").into()]
+        } else {
+            vec![]
         },
         name,
         description,
@@ -951,6 +1009,7 @@ impl Scenario {
             steps,
             apps,
             popups: Vec::new(),
+            background: 0,
         }
     }
 
@@ -966,15 +1025,28 @@ impl Scenario {
             feature: self.feature.clone(),
             description: self.description.clone(),
             title: self.title.clone(),
-            popups: self.popups.iter().map(|r| r.sentence_in(lang)).collect(),
-            steps: self.steps.iter().map(|s| s.sentence_in(lang)).collect(),
+            background: self
+                .popups
+                .iter()
+                .map(|r| r.sentence_in(lang))
+                .chain(
+                    self.steps[..self.background]
+                        .iter()
+                        .map(|s| s.sentence_in(lang)),
+                )
+                .collect(),
+            steps: self
+                .own_steps()
+                .iter()
+                .map(|s| s.sentence_in(lang))
+                .collect(),
             lang,
             ..FeatureDraft::default()
         };
         let mut out = draft.compose();
-        if self.steps.is_empty() {
+        if self.own_steps().is_empty() {
             out.push_str(&format!("    # {}\n", lang.msg("no_steps_recorded")));
-        } else if !self.steps.iter().any(Step::is_outcome) {
+        } else if !self.own_steps().iter().any(Step::is_outcome) {
             out.push_str(&format!("    # {}\n", lang.msg("add_expected_result")));
         }
         out
@@ -993,38 +1065,47 @@ impl Scenario {
             steps: vec![],
             apps: BTreeMap::new(),
             popups: vec![],
+            background: 0,
         };
         let Some(feature) = gherkin::parse(text).document.feature else {
             return scenario;
         };
         scenario.feature = feature.name.clone();
         scenario.description = non_empty(&feature.description);
-        if let Some(background) = &feature.background {
-            scenario.popups = background
+        let Some((_, first)) = feature.all_scenarios().next() else {
+            return scenario;
+        };
+        let extra = ScenarioExtra::of(first);
+        let runnable = |s: &StepNode, outline: bool| {
+            if s.argument.is_some() || (outline && extra.uses_example_value(&s.text)) {
+                Step::Unsupported {
+                    sentence: s.text.clone(),
+                }
+            } else {
+                Step::parse(&s.text)
+            }
+        };
+        // Background rows: popup rules, and steps that run first.
+        for row in feature
+            .background
+            .iter()
+            .flat_map(|b| &b.steps)
+            .filter(|s| s.keyword != StepKeyword::Missing)
+        {
+            match PopupRule::parse(&row.text) {
+                Some(rule) => scenario.popups.push(rule),
+                None => scenario.steps.push(runnable(row, false)),
+            }
+        }
+        scenario.background = scenario.steps.len();
+        scenario.title = first.name.clone();
+        scenario.steps.extend(
+            first
                 .steps
                 .iter()
                 .filter(|s| s.keyword != StepKeyword::Missing)
-                .filter_map(|s| PopupRule::parse(&s.text))
-                .collect();
-        }
-        if let Some((_, first)) = feature.all_scenarios().next() {
-            let extra = ScenarioExtra::of(first);
-            scenario.title = first.name.clone();
-            scenario.steps = first
-                .steps
-                .iter()
-                .filter(|s| s.keyword != StepKeyword::Missing)
-                .map(|s| {
-                    if s.argument.is_some() || extra.uses_example_value(&s.text) {
-                        Step::Unsupported {
-                            sentence: s.text.clone(),
-                        }
-                    } else {
-                        Step::parse(&s.text)
-                    }
-                })
-                .collect();
-        }
+                .map(|s| runnable(s, true)),
+        );
         scenario
     }
     /// Problems in an edited `.feature`, per line (1-based; 0 = whole file), that
@@ -1034,15 +1115,9 @@ impl Scenario {
         let parsed = gherkin::parse(text);
         let mut problems: Vec<(usize, &'static str)> = Vec::new();
         let feature = parsed.document.feature.as_ref();
-        // Lines under Background are checked as popup rules below.
-        let background_lines: Vec<usize> = feature
-            .and_then(|f| f.background.as_ref())
-            .map(|b| b.steps.iter().map(|s| s.line.0).collect())
-            .unwrap_or_default();
         for error in &parsed.errors {
             let key = match error.kind {
                 ErrorKind::TextBeforeFeature => "text_before_feature",
-                ErrorKind::NotAStep if background_lines.contains(&error.line) => continue,
                 ErrorKind::NotAStep | ErrorKind::LooksLikeStep => "not_a_step",
                 ErrorKind::SecondFeature => "second_feature",
                 ErrorKind::BackgroundAfterScenario => "background_after_scenario",
@@ -1055,11 +1130,13 @@ impl Scenario {
         let mut whole = Vec::new();
         if let Some(feature) = feature {
             if let Some(background) = &feature.background {
-                for step in &background.steps {
-                    if step.keyword == StepKeyword::Missing
-                        || PopupRule::parse(&step.text).is_none()
-                    {
-                        problems.push((step.line.0, "popup_not_recognised"));
+                for step in background
+                    .steps
+                    .iter()
+                    .filter(|s| s.keyword != StepKeyword::Missing)
+                {
+                    if let Some(key) = background_problem(&step.text, step.argument.is_some()) {
+                        problems.push((step.line.0, key));
                     }
                 }
             }
@@ -1132,7 +1209,7 @@ impl Scenario {
         {
             scenario.apps = saved.apps;
         }
-        if scenario.steps.is_empty() {
+        if scenario.own_steps().is_empty() {
             return Err(crate::InspectError::new(
                 "replay",
                 "Scenario has no steps to run",
@@ -1185,7 +1262,7 @@ mod tests {
         let draft = FeatureDraft::parse(&text);
         assert_eq!(draft.lang, Lang::ID);
         assert_eq!(draft.title, "Buka explore");
-        assert_eq!(draft.popups.len(), 1);
+        assert_eq!(draft.background.len(), 1);
         assert_eq!(draft.steps[1], "pengguna tap tab \"Explore\"");
         // Composed text reads back as the same scenario and the same draft.
         assert_eq!(draft.compose(), text);
@@ -1205,8 +1282,11 @@ mod tests {
         let composed = edited.compose();
         assert!(composed.contains("    Dan pengguna menari\n"));
         assert_eq!(FeatureDraft::parse(&composed).steps.len(), 4);
-        edited.popups[0] = "kalau ada popup tutup".into();
-        assert!(matches!(edited.check_popups()[0], RowCheck::Problem { .. }));
+        edited.background[0] = "kalau ada popup tutup".into();
+        assert!(matches!(
+            edited.check_background()[0],
+            RowCheck::Problem { .. }
+        ));
     }
     fn candidate(text: Option<&str>, label: Option<&str>, package: &str) -> ElementCandidate {
         ElementCandidate {
@@ -1761,6 +1841,7 @@ Fitur: Explore
         );
         let scenario = Scenario {
             schema_version: 1,
+            background: 0,
             feature: "Explore".into(),
             description: vec!["Explore Shops tampil".into()],
             title: "Buka Explore Shops".into(),

@@ -16,7 +16,7 @@ use crate::{
     project::Project,
     scenario::{
         AppBinding, FeatureDraft, Lang, Scenario, ScenarioExtra, background_node,
-        escaped_description, non_empty, scenario_node, translate_popup, translate_step,
+        escaped_description, non_empty, scenario_node, translate_background, translate_step,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -151,8 +151,9 @@ pub struct FeatureDoc {
     pub feature: String,
     /// Acceptance criteria, one entry per line.
     pub description: Vec<String>,
-    /// Background popup rules, shared by every scenario.
-    pub popups: Vec<String>,
+    /// `Background:` rows, shared by every scenario: popup rules (handled
+    /// whenever they show) and steps (run before each scenario's own steps).
+    pub background: Vec<String>,
     pub scenarios: Vec<ScenarioDoc>,
     /// Everything else the file holds, kept as read.
     pub extra: FeatureExtra,
@@ -165,8 +166,8 @@ pub struct FeatureExtra {
     pub tags: Vec<String>,
     pub background_name: String,
     pub background_description: Vec<String>,
-    /// Doc string or data table of each popup rule, by index.
-    pub popup_arguments: Vec<Option<StepArgument>>,
+    /// Doc string or data table of each background row, by index.
+    pub background_arguments: Vec<Option<StepArgument>>,
     /// `Rule:` sections; their scenarios point here with [`ScenarioDoc::rule`].
     pub rules: Vec<RuleHead>,
 }
@@ -198,12 +199,12 @@ impl FeatureDoc {
         doc.description = non_empty(&feature.description);
         doc.extra.tags = feature.tags.clone();
         if let Some(background) = &feature.background {
-            doc.popups = background
+            doc.background = background
                 .steps
                 .iter()
-                .map(|s| translate_popup(&s.text, Lang::EN))
+                .map(|s| translate_background(&s.text, Lang::EN))
                 .collect();
-            doc.extra.popup_arguments = crate::scenario::arguments(&background.steps);
+            doc.extra.background_arguments = crate::scenario::arguments(&background.steps);
             doc.extra.background_name = background.name.clone();
             doc.extra.background_description = background.description.clone();
         }
@@ -259,10 +260,10 @@ impl FeatureDoc {
     }
     /// The feature in `lang`, to read or share; only English is saved.
     pub fn compose_in(&self, lang: Lang) -> String {
-        let popups: Vec<_> = self
-            .popups
+        let background: Vec<_> = self
+            .background
             .iter()
-            .map(|s| translate_popup(s, lang))
+            .map(|s| translate_background(s, lang))
             .collect();
         let mut feature = gherkin::Feature {
             comments: vec![lang.msg("file_managed").into()],
@@ -270,8 +271,8 @@ impl FeatureDoc {
             name: self.feature.trim().into(),
             description: escaped_description(&self.description),
             background: background_node(
-                &popups,
-                &self.extra.popup_arguments,
+                &background,
+                &self.extra.background_arguments,
                 self.extra.background_name.clone(),
                 self.extra.background_description.clone(),
                 lang,
@@ -402,11 +403,11 @@ impl FeatureDoc {
             feature: self.feature.clone(),
             description: self.description.clone(),
             title: scenario.title.clone(),
-            popups: self.popups.clone(),
+            background: self.background.clone(),
             steps: scenario.steps.clone(),
             lang: Lang::EN,
             extra: scenario.extra.clone(),
-            popup_arguments: self.extra.popup_arguments.clone(),
+            background_arguments: self.extra.background_arguments.clone(),
         })
     }
     /// Takes an edited draft back (any language; kept in English): its title and
@@ -417,8 +418,8 @@ impl FeatureDoc {
         let index = self.index(id)?;
         self.feature = draft.feature.trim().into();
         self.description = draft.description.clone();
-        self.popups = draft.popups.clone();
-        self.extra.popup_arguments = draft.popup_arguments.clone();
+        self.background = draft.background.clone();
+        self.extra.background_arguments = draft.background_arguments.clone();
         let scenario = &mut self.scenarios[index];
         scenario.title = draft.title.trim().into();
         scenario.steps = draft.steps.clone();
@@ -556,11 +557,12 @@ impl FeatureFile {
             .unwrap_or_default()
     }
     /// Scenario `id` ready for the runner, with the feature's app bindings.
-    /// `None` for an unknown id or a draft.
+    /// `None` for an unknown id or a draft (Background steps alone are not
+    /// a scenario).
     pub fn runnable(&self, id: &str) -> Option<Scenario> {
         let draft = self.doc.draft(id)?;
         let mut scenario = Scenario::parse_feature(&draft.compose());
-        if scenario.steps.is_empty() {
+        if scenario.own_steps().is_empty() {
             return None;
         }
         scenario.apps = self.apps.clone();
@@ -824,7 +826,7 @@ impl Project {
             &original.platforms,
         )?;
         copy.doc.description = original.doc.description.clone();
-        copy.doc.popups = original.doc.popups.clone();
+        copy.doc.background = original.doc.background.clone();
         for scenario in &original.doc.scenarios {
             let id = copy.doc.unused_id();
             copy.doc.scenarios.push(ScenarioDoc {
@@ -975,7 +977,7 @@ Fitur: Login user
         let doc = FeatureDoc::parse(TWO);
         assert_eq!(doc.feature, "Login user");
         assert_eq!(doc.description, ["Pengguna bisa masuk dengan email"]);
-        assert_eq!(doc.popups.len(), 1);
+        assert_eq!(doc.background.len(), 1);
         assert_eq!(doc.scenarios.len(), 2);
         assert_eq!(doc.scenarios[0].id, "aaaa1111");
         assert_eq!(doc.scenarios[0].steps.len(), 3);
@@ -1016,7 +1018,7 @@ Fitur: Login user
 
         // The editor's draft carries the shared parts; edits come back.
         let mut draft = doc.draft("aaaa1111").unwrap();
-        assert_eq!(draft.popups.len(), 1);
+        assert_eq!(draft.background.len(), 1);
         draft.title = "Login email".into();
         draft.steps.push("teks \"Profil\" terlihat".into());
         draft.description = vec!["AC baru".into()];

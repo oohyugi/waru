@@ -7,7 +7,7 @@
 use crate::{
     InspectError, Result,
     feature::FeatureFile,
-    scenario::{FeatureDraft, Scenario},
+    scenario::{FeatureDraft, PopupRule, Scenario, Step},
     session::ManualSession,
 };
 use std::{
@@ -80,6 +80,8 @@ pub fn rename_session(dir: &Path, title: &str, acceptance_criteria: &str) -> Res
 /// Writes a recording's steps into scenario `id` of the feature at `feature`:
 /// its steps are replaced, popup rules found while recording are added to the
 /// feature once, and app ids seen are merged into the feature's bindings.
+/// Recorded steps at the start that repeat the feature's `Background:` steps
+/// (opening the app, signing in) are left out: the background runs them.
 /// Returns the number of steps written.
 pub fn apply_recording(feature: &Path, id: &str, session: &ManualSession) -> Result<usize> {
     let recorded = Scenario::from_session(session);
@@ -88,11 +90,26 @@ pub fn apply_recording(feature: &Path, id: &str, session: &ManualSession) -> Res
             .doc
             .draft(id)
             .ok_or_else(|| InspectError::new("feature", format!("No scenario {id}")))?;
-        draft.steps = recorded.steps.iter().map(|s| s.sentence()).collect();
+        let background: Vec<Step> = draft
+            .background
+            .iter()
+            .filter(|row| PopupRule::parse(row).is_none())
+            .map(|row| Step::parse(row))
+            .collect();
+        let repeated = recorded
+            .steps
+            .iter()
+            .zip(&background)
+            .take_while(|(step, bg)| step == bg)
+            .count();
+        draft.steps = recorded.steps[repeated..]
+            .iter()
+            .map(|s| s.sentence())
+            .collect();
         for rule in &recorded.popups {
             let sentence = rule.sentence();
-            if !draft.popups.contains(&sentence) {
-                draft.popups.push(sentence);
+            if !draft.background.contains(&sentence) {
+                draft.background.push(sentence);
             }
         }
         f.doc.apply_draft(id, &draft)?;
@@ -375,6 +392,20 @@ mod tests {
         );
         assert_eq!(apply_recording(&feature.path, &id, &again).unwrap(), 1);
         assert!(apply_recording(&feature.path, "nope", &again).is_err());
+        // Steps the feature's Background already runs are not recorded twice.
+        FeatureFile::update(&feature.path, |f| {
+            f.doc.background = vec!["the user opens the app \"Sample App\"".into()];
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(apply_recording(&feature.path, &id, &s).unwrap(), 2);
+        let file = FeatureFile::load(&feature.path).unwrap();
+        assert_eq!(
+            file.doc.get(&id).unwrap().steps[0],
+            "the user taps text \"Masuk\""
+        );
+        let runnable = file.runnable(&id).unwrap();
+        assert_eq!((runnable.background, runnable.steps.len()), (1, 3));
         fs::remove_dir_all(root).unwrap();
     }
 
