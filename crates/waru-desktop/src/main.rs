@@ -206,7 +206,7 @@ fn replay(directory: &std::path::Path, serial: Option<String>) -> waru_core::Res
         && results.iter().all(|r| r.outcome == Outcome::Passed);
     println!(
         "{} · {}/{} langkah · {}",
-        if passed { "PASSED" } else { "FAILED" },
+        verdict(passed),
         results
             .iter()
             .filter(|r| r.outcome == Outcome::Passed)
@@ -215,6 +215,70 @@ fn replay(directory: &std::path::Path, serial: Option<String>) -> waru_core::Res
         path.display()
     );
     Ok(passed)
+}
+const GREEN: &str = "32";
+const RED: &str = "31";
+const BOLD: &str = "1";
+/// `text` in an ANSI colour when the output is a terminal and `NO_COLOR` is
+/// unset; as it is otherwise (a CI log, a file).
+fn paint(code: &str, text: &str) -> String {
+    use std::io::IsTerminal;
+    static COLOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *COLOR.get_or_init(|| {
+        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    });
+    if on {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+/// Whether the output is a terminal (not a CI log or a file).
+fn terminal() -> bool {
+    use std::io::IsTerminal;
+    static TERMINAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TERMINAL.get_or_init(|| std::io::stdout().is_terminal())
+}
+/// Runs `step`, showing `⏳ n. sentence (12s)` on one line meanwhile, so a
+/// step that waits for an element does not look stuck; the line is cleared
+/// when it ends. Only for a terminal.
+fn with_timer<T>(indent: &str, number: usize, sentence: &str, step: impl FnOnce() -> T) -> T {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Kept on one line: a wrapped line cannot be redrawn in place.
+    let shown: String = if sentence.chars().count() > 72 {
+        sentence.chars().take(71).chain(['…']).collect()
+    } else {
+        sentence.to_string()
+    };
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let started = std::time::Instant::now();
+            while !done.load(Ordering::Relaxed) {
+                let seconds = started.elapsed().as_secs();
+                print!(
+                    "\r\x1b[2K{indent}⏳ {number}. {shown} {}",
+                    paint("2", &format!("({seconds}s)"))
+                );
+                let _ = std::io::stdout().flush();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+            print!("\r\x1b[2K");
+            let _ = std::io::stdout().flush();
+        });
+        let result = step();
+        done.store(true, Ordering::Relaxed);
+        result
+    })
+}
+/// `PASSED` in bold green, or `FAILED` in bold red.
+fn verdict(passed: bool) -> String {
+    if passed {
+        paint("1;32", "PASSED")
+    } else {
+        paint("1;31", "FAILED")
+    }
 }
 /// Runs the scenario's steps in order, printing each; stops at the first
 /// step that does not pass.
@@ -225,8 +289,25 @@ fn run_steps(
     use waru_core::replay::{Outcome, step_line};
     let mut results = Vec::new();
     for index in 0..runner.scenario.steps.len() {
-        let r = runner.run_step(index);
-        println!("{indent}{}", step_line(&r));
+        let r = if terminal() {
+            with_timer(
+                indent,
+                index + 1,
+                &runner.scenario.steps[index].sentence(),
+                || runner.run_step(index),
+            )
+        } else {
+            runner.run_step(index)
+        };
+        let line = step_line(&r);
+        let line = match line.split_once(' ') {
+            Some((mark, rest)) if r.outcome == Outcome::Passed => {
+                format!("{} {rest}", paint(GREEN, mark))
+            }
+            Some((mark, rest)) => format!("{} {}", paint(RED, mark), paint(RED, rest)),
+            None => line,
+        };
+        println!("{indent}{line}");
         let failed = r.outcome != Outcome::Passed;
         results.push(r);
         if failed {
@@ -360,7 +441,10 @@ fn run_project(args: &[String]) -> Result<bool, String> {
     );
     let mut cases = vec![];
     for run in &planned {
-        println!("\n{} › {}", run.feature_title, run.title);
+        println!(
+            "\n{}",
+            paint(BOLD, &format!("{} › {}", run.feature_title, run.title))
+        );
         let started = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -390,17 +474,17 @@ fn run_project(args: &[String]) -> Result<bool, String> {
     let failed: Vec<&JunitCase> = cases.iter().filter(|c| c.failure.is_some()).collect();
     println!(
         "\n{} · {} passed, {} failed of {}",
+        verdict(failed.is_empty()),
+        paint(GREEN, &(cases.len() - failed.len()).to_string()),
         if failed.is_empty() {
-            "PASSED"
+            "0".to_string()
         } else {
-            "FAILED"
+            paint(RED, &failed.len().to_string())
         },
-        cases.len() - failed.len(),
-        failed.len(),
         cases.len()
     );
     for case in &failed {
-        println!("  ✗ {} › {}", case.feature, case.name);
+        println!("  {} {} › {}", paint(RED, "✗"), case.feature, case.name);
     }
     if let Some(path) = junit {
         std::fs::write(&path, junit_xml(&cases))
