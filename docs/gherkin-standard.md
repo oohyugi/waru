@@ -85,8 +85,20 @@ Expected results (`Then …`) are never guessed. While recording, turn on **✓ 
 ## Running
 
 - In the app: **▶ Run** in the Scenario tab, or **▶ Run all** in a feature's `⋯` menu. Each step's status shows in the Scenario tab.
-- From a terminal or CI: `waru --replay <recording folder> [serial]`. The exit code is 0 when every step passes. The result is saved as `replay-<time>.json` in the recording folder.
+- From a terminal or CI: `waru run [<project folder>] [--feature <slug>] [--tags <expression>] [--platform android|ios] [--device <serial>] [--junit <file.xml>]`. It runs the project's scenarios with steps (each row of an outline) on one device, in file order, and saves each result where the app reads it, so the Features panel shows them. Other booted emulators and simulators are shut down first. Exit code: 0 when everything passed, 1 when a scenario failed, 2 when nothing could run (no device, no matching scenario, a bad option). `--junit` also writes a JUnit XML report for CI: one test case per scenario (or row), with the failed step as its failure and each step's ✓/✗ line in `<system-out>`. `waru run --help` lists the options.
+- One recording: `waru --replay <recording folder> [serial]`. The exit code is 0 when every step passes. The result is saved as `replay-<time>.json` in the recording folder.
 - `waru --rebuild-scenario <recording folder>` rebuilds `scenario.feature` and `scenario.json` from `session.json` (overwriting edits).
+
+## Tags
+
+A tag is a word that starts with `@`, on the line above `Feature:`, `Rule:`, a scenario or `Examples:`. A scenario carries its own tags and those above its feature and rule; each row of an outline also carries those above its `Examples:` table. waru adds `@id-…` to each scenario itself (do not change it) and `@android` / `@ios` / `@web` to a scenario limited to some platforms.
+
+A tag expression picks scenarios: `@smoke`, `@smoke and not @wip`, `(@login or @cart) and @fast`. `not` binds tightest, then `and`, then `or`.
+
+- `waru run --tags "<expression>"` runs only the matching scenarios (and rows).
+- In the app, type the expression in the Features panel's search (it starts with `@`, `(` or `not`). The panel shows only what matches, and **▶ Run all** of a feature runs only that.
+
+A feature's platforms come from its settings, not from tags: `@ios` above `Feature:` only tags its scenarios, and the Features panel says so below the feature.
 
 ## Other platforms
 

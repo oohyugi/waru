@@ -115,16 +115,32 @@ impl Inspector {
             return;
         };
         let platform = self.platform();
+        // A tag filter in the search runs only the scenarios (and rows) it shows.
+        let search = self.session_search.read(cx).value().to_string();
+        let filter = match super::features_panel::tag_query(&search) {
+            Some(Ok(filter)) => Some(filter),
+            Some(Err(message)) => {
+                self.status = format!("Fix the tag filter first: {message}");
+                cx.notify();
+                return;
+            }
+            None => None,
+        };
         let queue: std::collections::VecDeque<_> = feature
             .scenarios
             .iter()
             .filter(|s| s.is_runnable() && s.on(platform).is_some())
-            .flat_map(run_queue)
+            .flat_map(|s| run_queue(s, filter.as_ref()))
             .collect();
         if queue.is_empty() {
             self.status = format!(
-                "“{}” has no scenario with steps to run on the selected platform.",
-                feature.title
+                "“{}” has no scenario with steps to run on the selected platform{}.",
+                feature.title,
+                if filter.is_some() {
+                    " that matches the tag filter"
+                } else {
+                    ""
+                }
             );
             cx.notify();
             return;
@@ -190,7 +206,7 @@ impl Inspector {
             && let Some((path, summary)) = self.selected_summary()
             && summary.outline
         {
-            let queue: std::collections::VecDeque<_> = run_queue(&summary).collect();
+            let queue: std::collections::VecDeque<_> = run_queue(&summary, None).collect();
             self.run_all = Some(RunAll {
                 path,
                 title: summary.title.clone(),
@@ -436,12 +452,22 @@ impl Inspector {
     }
 }
 
-/// What Run all queues for a scenario: itself, or each example row of an outline.
-fn run_queue(s: &ScenarioSummary) -> impl Iterator<Item = (String, Option<String>)> + '_ {
+/// What Run all queues for a scenario: itself, or each example row of an
+/// outline; with a tag filter, only what it matches.
+fn run_queue<'a>(
+    s: &'a ScenarioSummary,
+    filter: Option<&waru_core::tags::TagExpr>,
+) -> impl Iterator<Item = (String, Option<String>)> + 'a {
     let rows: Vec<Option<String>> = if s.outline {
-        s.rows.iter().map(|r| Some(r.key.clone())).collect()
-    } else {
+        s.rows
+            .iter()
+            .filter(|r| filter.is_none_or(|f| f.matches(&r.tags)))
+            .map(|r| Some(r.key.clone()))
+            .collect()
+    } else if filter.is_none_or(|f| f.matches(&s.all_tags)) {
         vec![None]
+    } else {
+        vec![]
     };
     rows.into_iter().map(|row| (s.id.clone(), row))
 }

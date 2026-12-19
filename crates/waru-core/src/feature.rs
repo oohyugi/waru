@@ -337,6 +337,26 @@ impl FeatureDoc {
             }
         }
     }
+    /// Every tag scenario `s` carries: the feature's, its rule's, its platform
+    /// tags and its own, without repeats (not the `@id-…` tag).
+    pub fn tags_of(&self, s: &ScenarioDoc) -> Vec<String> {
+        let rule = s.rule.and_then(|r| self.extra.rules.get(r));
+        let mut tags: Vec<String> = vec![];
+        let all = self
+            .extra
+            .tags
+            .iter()
+            .cloned()
+            .chain(rule.into_iter().flat_map(|r| r.tags.iter().cloned()))
+            .chain(s.platforms.iter().map(|p| format!("@{}", p.key())))
+            .chain(s.tags.iter().cloned());
+        for tag in all {
+            if !tags.contains(&tag) {
+                tags.push(tag);
+            }
+        }
+        tags
+    }
     pub fn get(&self, id: &str) -> Option<&ScenarioDoc> {
         self.scenarios.iter().find(|s| s.id == id)
     }
@@ -674,6 +694,9 @@ pub struct ScenarioSummary {
     pub platforms: Vec<PlatformStatus>,
     /// Written as a `Scenario Outline` (it runs row by row).
     pub outline: bool,
+    /// Every tag it carries, inherited ones included: what tag expressions
+    /// match ([`FeatureDoc::tags_of`]).
+    pub all_tags: Vec<String>,
     /// An outline's example rows, each with its own status.
     pub rows: Vec<RowSummary>,
 }
@@ -685,6 +708,8 @@ pub struct RowSummary {
     pub name: String,
     /// `email=a@b.c, password=secret`.
     pub label: String,
+    /// The outline's tags and those of the row's `Examples` table.
+    pub tags: Vec<String>,
     pub platforms: Vec<PlatformStatus>,
 }
 impl RowSummary {
@@ -713,6 +738,8 @@ pub struct FeatureSummary {
     pub scenarios: Vec<ScenarioSummary>,
     /// Set when the file could not be read; the feature is still listed.
     pub error: Option<String>,
+    /// Things in the file worth a look that do not stop it from running.
+    pub notes: Vec<String>,
 }
 impl FeatureSummary {
     /// On `platform`: scenarios whose newest run passed on their current
@@ -800,6 +827,7 @@ impl Project {
                         .iter()
                         .map(|s| self.summarize(&file, s))
                         .collect(),
+                    notes: feature_notes(&file),
                     platforms: file.platforms,
                     path,
                     error: None,
@@ -811,6 +839,7 @@ impl Project {
                     scenarios: vec![],
                     path,
                     error: Some(e.to_string()),
+                    notes: vec![],
                 },
             })
             .collect();
@@ -854,6 +883,7 @@ impl Project {
                 .collect()
         };
         let outline = s.extra.is_outline();
+        let all_tags = file.doc.tags_of(s);
         let (platforms, rows) = if outline {
             let rows: Vec<RowSummary> = s
                 .extra
@@ -863,6 +893,7 @@ impl Project {
                     platforms: status(Some(&row.key), file.runnable_row(&s.id, &row.key).as_ref()),
                     name: row.heading(),
                     label: row.label(),
+                    tags: with_tags(&all_tags, &row.tags),
                     key: row.key,
                 })
                 .collect();
@@ -878,8 +909,51 @@ impl Project {
             tagged: !s.platforms.is_empty(),
             platforms,
             outline,
+            all_tags,
             rows,
         }
+    }
+    /// What `waru run` and Run all run: every scenario (each row of an
+    /// outline) with steps that `filter` picks, by feature title, in file order.
+    pub fn plan_run(&self, filter: &RunFilter) -> Vec<PlannedRun> {
+        let mut planned = vec![];
+        for feature in self.features() {
+            if feature.error.is_some()
+                || filter
+                    .feature
+                    .as_ref()
+                    .is_some_and(|slug| *slug != feature.slug)
+            {
+                continue;
+            }
+            let Ok(file) = FeatureFile::load(&feature.path) else {
+                continue;
+            };
+            for s in &file.doc.scenarios {
+                if !s.targets(&file.platforms).contains(&filter.platform) {
+                    continue;
+                }
+                let tags = file.doc.tags_of(s);
+                for (row, scenario) in file.runnables(&s.id) {
+                    let row_tags = match &row {
+                        Some(row) => with_tags(&tags, &row.tags),
+                        None => tags.clone(),
+                    };
+                    if filter.tags.as_ref().is_some_and(|e| !e.matches(&row_tags)) {
+                        continue;
+                    }
+                    planned.push(PlannedRun {
+                        feature: feature.path.clone(),
+                        feature_title: feature.title.clone(),
+                        id: s.id.clone(),
+                        row: row.map(|r| r.key),
+                        title: scenario.title.clone(),
+                        scenario,
+                    });
+                }
+            }
+        }
+        planned
     }
     /// A new feature file with no scenarios, named after its title, tested on
     /// `platforms` (at least one).
@@ -1024,6 +1098,47 @@ impl Project {
             path,
         })
     }
+}
+/// Which scenarios to run: on `platform`, of one feature (by slug) or all,
+/// and those whose tags match.
+#[derive(Clone, Debug)]
+pub struct RunFilter {
+    pub platform: Platform,
+    pub feature: Option<String>,
+    pub tags: Option<crate::tags::TagExpr>,
+}
+/// One run of [`Project::plan_run`]: a scenario, or one row of an outline.
+#[derive(Clone, Debug)]
+pub struct PlannedRun {
+    pub feature: PathBuf,
+    pub feature_title: String,
+    pub id: String,
+    /// The example row's key, for an outline.
+    pub row: Option<String>,
+    pub title: String,
+    pub scenario: Scenario,
+}
+fn with_tags(tags: &[String], more: &[String]) -> Vec<String> {
+    let mut all = tags.to_vec();
+    for tag in more {
+        if !all.contains(tag) {
+            all.push(tag.clone());
+        }
+    }
+    all
+}
+/// Notes on a feature file: platform tags above `Feature:` do not choose
+/// platforms (the feature's settings do).
+fn feature_notes(file: &FeatureFile) -> Vec<String> {
+    file.doc
+        .extra
+        .tags
+        .iter()
+        .filter(|t| Platform::from_tag(t).is_some())
+        .map(|t| {
+            format!("{t} above Feature only tags its scenarios; choose the feature's platforms in its settings")
+        })
+        .collect()
 }
 /// An outline's status on each platform from its rows: failed when a row
 /// failed, passed when every row passed, else ready; changed when a row

@@ -62,4 +62,8 @@ Arah: `up` = `atas`, `down` = `bawah`, `left` = `kiri`, `right` = `kanan`.
 
 `Skenario Konsep:` dijalankan sekali untuk setiap baris tabel `Contoh:`, dengan tiap `<kolom>` diganti nilai baris itu. Tiap baris punya hasil run sendiri, dan konsepnya dianggap lulus kalau semua barisnya lulus. `<INPUT_1>` tetap dibaca sebagai rahasia, bukan nilai contoh. Di Features panel, baris-baris contoh tampil di bawah skenarionya: **Run all rows** menjalankan semuanya, sedangkan klik satu baris lalu **Run row** menjalankan baris itu saja. Tabel EXAMPLES di tab Scenario bisa diedit langsung (tambah/hapus baris, kolom, dan tabel). Ganti nama kolom ikut mengganti `<placeholder>`-nya di judul dan langkah. **⊞ Make Outline** mengubah skenario biasa jadi Skenario Konsep.
 
+## Tag dan menjalankan dari terminal
+
+Tag ditulis di baris di atas `Fitur:`, `Aturan:`, skenario, atau `Contoh:` (misalnya `@smoke`). Skenario mewarisi tag fitur dan aturannya, dan tiap baris konsep juga mewarisi tag tabel `Contoh:`-nya. Ekspresi tag seperti `@smoke and not @wip` memilih skenario. Ketik ekspresinya di kolom cari Features panel, maka **▶ Run all** hanya menjalankan yang cocok. Dari terminal atau CI, jalankan `waru run <folder proyek> --tags "@smoke" --junit hasil.xml`. Exit code-nya 0 kalau semua lulus, dan 1 kalau ada yang gagal. Platform fitur tetap diatur di pengaturan fitur, bukan lewat tag `@ios` di atas `Fitur:`.
+
 Penjelasan setiap langkah, cara waru. merapikan rekaman, popup, dan label multi-baris ada di [standar lengkap](gherkin-standard.md).

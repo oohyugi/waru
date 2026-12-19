@@ -517,6 +517,7 @@ impl ScenarioExtra {
                 }
                 rows.push(ExampleRow {
                     key,
+                    tags: examples.tags.clone(),
                     examples: e,
                     number: n + 1,
                     name: examples.name.trim().to_string(),
@@ -534,6 +535,8 @@ pub struct ExampleRow {
     /// Stable id: a hash of the row's column names and values, so reordering
     /// rows keeps their run history. Runs are stored under it.
     pub key: String,
+    /// Tags above its `Examples:` table.
+    pub tags: Vec<String>,
     /// Which `Examples` table of the outline, by index.
     pub examples: usize,
     /// 1-based row number within its table.

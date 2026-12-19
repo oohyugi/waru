@@ -142,6 +142,12 @@ Catatan implementasi 2a:
 
 ### Fase 3: tag lengkap + filter run
 
+**Status: selesai** (branch `feat/gherkin-tags-cli`). Catatan:
+- Platform feature tetap dari `.json`. Tag `@android`/`@ios` di atas `Feature:` cuma jadi tag scenario-nya (bisa dipakai filter), dan Features panel kasih catatan di bawah feature-nya.
+- `waru-core/src/tags.rs`: `TagExpr::parse`/`matches`. `FeatureDoc::tags_of`, `ScenarioSummary.all_tags`, `RowSummary.tags`, `Project::plan_run(RunFilter)` → `PlannedRun`, `replay::junit_xml`.
+- `waru run` mematikan emulator/simulator lain dulu (sama seperti di app), dan exit code 2 kalau nggak ada yang bisa dijalankan.
+- Filter di Features panel pakai kolom cari: kalau teksnya diawali `@`, `(` atau `not `, dibaca sebagai tag expression.
+
 - Tag di atas `Feature` disimpan dan diwariskan: Feature → Rule → Scenario → Examples.
 - Platform tag di level Feature ikut dihitung oleh `ScenarioDoc::targets`. Perlu diputuskan juga bagaimana hubungannya dengan daftar platform feature di `.json`, supaya sumber kebenarannya cuma satu.
 - Tag expression (`@smoke and not @wip`, `(@a or @b)`): parser kecil di `waru-core`, plus test.
@@ -198,6 +204,6 @@ Fase 1, 3 dan 4 bisa jalan paralel setelah fase 0 merge, karena sentuhannya beda
 ## Keputusan yang perlu diambil
 
 1. Format hasil run untuk Outline: satu file per baris, atau satu file dengan `rows`?
-2. Sumber kebenaran platform feature: tag `@android` di atas `Feature`, atau tetap di `.json`?
+2. ~~Sumber kebenaran platform feature~~: tetap `.json` (fase 3).
 3. Vocabulary data table / doc string (fase 5): kalimat mana yang mau didukung duluan?
 4. Komentar buatan user di editor per-step: tampil di UI (bisa diedit), atau cuma dipertahankan diam-diam?
