@@ -2,7 +2,7 @@
 use super::*;
 use std::fs;
 use waru_core::{
-    feature::FeatureFile,
+    feature::{FeatureFile, ScenarioSummary},
     replay::{Outcome, Runner, StepResult, report_json},
     scenario::Scenario,
 };
@@ -11,14 +11,16 @@ use waru_core::{
 /// project's `runs/` for a feature scenario.
 enum RunSave {
     Dir(PathBuf),
-    Feature(core::project::Project, String),
+    /// Scenario id, and the key of the example row for an outline.
+    Feature(core::project::Project, String, Option<String>),
 }
 
-/// "Run all" of a feature: scenario ids still to run, and the tally so far.
+/// "Run all" of a feature (or of an outline's rows): scenario ids still to
+/// run, each with its example row for an outline, and the tally so far.
 pub(super) struct RunAll {
     pub path: PathBuf,
     pub title: String,
-    pub queue: std::collections::VecDeque<String>,
+    pub queue: std::collections::VecDeque<(String, Option<String>)>,
     pub total: usize,
     pub passed: usize,
     pub failed: usize,
@@ -35,6 +37,8 @@ pub(super) struct ReplayRun {
     pub steps: Vec<(String, Option<StepResult>)>,
     /// How many of `steps` come from the feature's `Background:`.
     pub background: usize,
+    /// The example row's values, for a run of an outline row.
+    pub values: Vec<(String, String)>,
     pub current: Option<usize>,
     pub running: bool,
     pub cancel: Cancellation,
@@ -65,7 +69,14 @@ impl Inspector {
                 .iter()
                 .find(|f| f.path == *path)
                 .and_then(|f| f.scenarios.iter().find(|s| s.id == *id))
-                .is_some_and(|s| !s.is_draft() && s.on(self.platform()).is_some()),
+                .is_some_and(|s| {
+                    s.is_runnable()
+                        && s.on(self.platform()).is_some()
+                        && self
+                            .selected_row
+                            .as_ref()
+                            .is_none_or(|key| s.rows.iter().any(|r| r.key == *key))
+                }),
             None => self
                 .last_output
                 .as_ref()
@@ -103,11 +114,12 @@ impl Inspector {
         let Some(feature) = self.features.iter().find(|f| f.path == path) else {
             return;
         };
-        let queue: std::collections::VecDeque<String> = feature
+        let platform = self.platform();
+        let queue: std::collections::VecDeque<_> = feature
             .scenarios
             .iter()
-            .filter(|s| !s.is_draft() && s.on(self.platform()).is_some())
-            .map(|s| s.id.clone())
+            .filter(|s| s.is_runnable() && s.on(platform).is_some())
+            .flat_map(run_queue)
             .collect();
         if queue.is_empty() {
             self.status = format!(
@@ -132,7 +144,7 @@ impl Inspector {
     /// Starts the next queued scenario of Run all, or reports the tally.
     fn run_next(&mut self, cx: &mut Context<Self>) {
         while let Some(all) = &mut self.run_all {
-            let Some(id) = all.queue.pop_front() else {
+            let Some((id, row)) = all.queue.pop_front() else {
                 let all = self.run_all.take().unwrap();
                 self.status = format!(
                     "Run all “{}” {} · {} passed, {} failed of {}",
@@ -147,6 +159,7 @@ impl Inspector {
             };
             let path = all.path.clone();
             self.pick_later(&path, id);
+            self.selected_row = row;
             self.scenario_reload = true;
             self.run_scenario(cx);
             if self.replay_running() {
@@ -171,11 +184,49 @@ impl Inspector {
         let Some(serial) = self.serial.clone() else {
             return;
         };
+        // An outline with no row picked runs every row, one after another.
+        if self.run_all.is_none()
+            && self.selected_row.is_none()
+            && let Some((path, summary)) = self.selected_summary()
+            && summary.outline
+        {
+            let queue: std::collections::VecDeque<_> = run_queue(&summary).collect();
+            self.run_all = Some(RunAll {
+                path,
+                title: summary.title.clone(),
+                total: queue.len(),
+                queue,
+                passed: 0,
+                failed: 0,
+                stopped: false,
+            });
+            self.run_next(cx);
+            return;
+        }
         // What to run, and where its result goes.
+        let row = self.selected_row.clone();
         let loaded = match (&self.selected_scenario, self.active_project()) {
             (Some((path, id)), Some(project)) => FeatureFile::load(path).and_then(|f| {
-                f.runnable(id)
-                    .map(|s| (s, RunSave::Feature(project.clone(), id.clone())))
+                let scenario = match &row {
+                    Some(key) => f.runnable_row(id, key),
+                    None => f.runnable(id),
+                };
+                let values = row
+                    .as_ref()
+                    .and_then(|key| {
+                        let rows = f.doc.get(id)?.extra.rows();
+                        rows.into_iter().find(|r| r.key == *key)
+                    })
+                    .map(|r| r.values)
+                    .unwrap_or_default();
+                scenario
+                    .map(|s| {
+                        (
+                            s,
+                            values,
+                            RunSave::Feature(project.clone(), id.clone(), row.clone()),
+                        )
+                    })
                     .ok_or_else(|| {
                         core::InspectError::new("replay", "Scenario has no steps to run")
                     })
@@ -183,13 +234,13 @@ impl Inspector {
             (Some(_), None) => Err(core::InspectError::new("replay", "No project is open")),
             (None, _) => match self.last_output.clone() {
                 Some(directory) => {
-                    Scenario::load_dir(&directory).map(|s| (s, RunSave::Dir(directory)))
+                    Scenario::load_dir(&directory).map(|s| (s, vec![], RunSave::Dir(directory)))
                 }
                 None => return,
             },
         };
-        let (scenario, save) = match loaded {
-            Ok((s, save)) => (Arc::new(s), save),
+        let (scenario, values, save) = match loaded {
+            Ok((s, values, save)) => (Arc::new(s), values, save),
             Err(e) => {
                 self.status = e.to_string();
                 cx.notify();
@@ -205,6 +256,7 @@ impl Inspector {
                 .map(|s| (s.sentence(), None))
                 .collect(),
             background: scenario.background,
+            values,
             current: None,
             running: true,
             cancel: cancel.clone(),
@@ -274,8 +326,8 @@ impl Inspector {
                         .map(|()| path)
                         .map_err(|e| e.to_string())
                 }
-                RunSave::Feature(project, id) => project
-                    .record_run(&id, platform, started_unix_ms, &report)
+                RunSave::Feature(project, id, row) => project
+                    .record_run(&id, row.as_deref(), platform, started_unix_ms, &report)
                     .map_err(|e| e.to_string()),
             };
             let _ = this.update(cx, |view, cx| {
@@ -316,6 +368,18 @@ impl Inspector {
             });
         })
         .detach();
+    }
+    /// The picked scenario's summary, with its feature file.
+    pub(super) fn selected_summary(&self) -> Option<(PathBuf, ScenarioSummary)> {
+        let (path, id) = self.selected_scenario.as_ref()?;
+        let summary = self
+            .features
+            .iter()
+            .find(|f| f.path == *path)?
+            .scenarios
+            .iter()
+            .find(|s| s.id == *id)?;
+        Some((path.clone(), summary.clone()))
     }
     /// Step list with live status, shown above the scenario text.
     pub(super) fn replay_panel(&self) -> Option<Div> {
@@ -370,4 +434,14 @@ impl Inspector {
         }
         Some(list)
     }
+}
+
+/// What Run all queues for a scenario: itself, or each example row of an outline.
+fn run_queue(s: &ScenarioSummary) -> impl Iterator<Item = (String, Option<String>)> + '_ {
+    let rows: Vec<Option<String>> = if s.outline {
+        s.rows.iter().map(|r| Some(r.key.clone())).collect()
+    } else {
+        vec![None]
+    };
+    rows.into_iter().map(|row| (s.id.clone(), row))
 }

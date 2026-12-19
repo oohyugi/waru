@@ -29,7 +29,7 @@ impl TreeAction {
     }
 }
 
-fn status_mark(status: ScenarioStatus) -> (&'static str, u32) {
+pub(super) fn status_mark(status: ScenarioStatus) -> (&'static str, u32) {
     match status {
         ScenarioStatus::Draft => ("◌", MUTED),
         ScenarioStatus::Ready => ("·", MUTED),
@@ -81,6 +81,7 @@ impl Inspector {
     /// Picks scenario `id` of `path` for the editor at the next frame.
     pub(super) fn pick_later(&mut self, path: &Path, id: String) {
         self.selected_scenario = Some((path.to_path_buf(), id.clone()));
+        self.selected_row = None;
         self.rerecord_armed = None;
         self.last_session = None;
         self.last_output = None;
@@ -291,6 +292,114 @@ impl Inspector {
             Err(e) => self.status = e.to_string(),
         }
         self.after_tree_change();
+        cx.notify();
+    }
+    /// An outline's example rows below it, each with its status; a click picks
+    /// the row, so Run runs only it.
+    fn example_rows(
+        &self,
+        f: &FeatureSummary,
+        fi: usize,
+        si: usize,
+        s: &ScenarioSummary,
+        scenario_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        s.rows
+            .iter()
+            .enumerate()
+            .map(|(ri, row)| {
+                let selected =
+                    scenario_selected && self.selected_row.as_deref() == Some(row.key.as_str());
+                let running = selected && self.replay_running();
+                let marks = row.platforms.iter().map(|p| {
+                    let (mark, color) = if running && p.platform == self.platform() {
+                        ("▶", ACCENT)
+                    } else if p.changed {
+                        ("↻", WARN)
+                    } else {
+                        status_mark(p.status)
+                    };
+                    div()
+                        .flex()
+                        .text_xs()
+                        .child(text(p.platform.short()).text_color(rgb(MUTED)))
+                        .child(text(mark).text_color(rgb(color)))
+                });
+                let (path, summary, key) = (f.path.clone(), s.clone(), row.key.clone());
+                div()
+                    .id(SharedString::from(format!("example-{fi}-{si}-{ri}")))
+                    .ml(px(28.))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .when(selected, |d| d.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(HOVER)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                text(row.name.clone())
+                                    .w_full()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(rgb(if selected { ACCENT } else { TEXT })),
+                            )
+                            .child(
+                                text(row.label.clone())
+                                    .w_full()
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(rgb(MUTED)),
+                            ),
+                    )
+                    .child(div().flex().gap_1p5().children(marks))
+                    .on_click(cx.listener(move |v, _, window, cx| {
+                        v.select_row(&path, &summary, &key, window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+    /// Picks example row `key` of outline `s`; picking it again goes back to
+    /// every row.
+    pub(super) fn select_row(
+        &mut self,
+        path: &Path,
+        s: &ScenarioSummary,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.replay_running() {
+            return;
+        }
+        let same = self.selected_scenario.as_ref() == Some(&(path.to_path_buf(), s.id.clone()));
+        if !same {
+            self.select_scenario(path, s, window, cx);
+            if self.selected_scenario.as_ref() != Some(&(path.to_path_buf(), s.id.clone())) {
+                return;
+            }
+        }
+        let Some(row) = s.rows.iter().find(|r| r.key == key) else {
+            return;
+        };
+        if same && self.selected_row.as_deref() == Some(key) {
+            self.selected_row = None;
+            self.status = format!("“{}” · Run runs all {} examples.", s.title, s.rows.len());
+        } else {
+            self.selected_row = Some(key.to_string());
+            self.status = format!("“{}” · {} · {}", s.title, row.name, row.label);
+        }
+        self.replay = None;
+        self.panel_tab = 2;
         cx.notify();
     }
     fn select_scenario(
@@ -778,7 +887,13 @@ impl Inspector {
                     } else {
                         ""
                     };
-                    format!("{} {unit}{only}{changed}", s.steps)
+                    let rows = match (s.outline, s.rows.len()) {
+                        (false, _) => String::new(),
+                        (true, 0) => " · no examples".into(),
+                        (true, 1) => " · 1 example".into(),
+                        (true, n) => format!(" · {n} examples"),
+                    };
+                    format!("{} {unit}{rows}{only}{changed}", s.steps)
                 };
                 let subtitle = if s.tags.is_empty() {
                     subtitle
@@ -848,6 +963,9 @@ impl Inspector {
                         })),
                 );
                 tree = tree.children(self.scenario_panel_for(f, s, cx));
+                if s.outline {
+                    tree = tree.children(self.example_rows(f, fi, si, s, selected, cx));
+                }
             }
             if f.error.is_some() || searching {
                 continue;

@@ -14,8 +14,11 @@ const OUTLINE: &str = "Feature: Login
       | admin | a@b.c |
 ";
 
+/// A recording's `scenario.feature` runs as one scenario, so its example
+/// values stop the run there; project features run outlines row by row
+/// (tests/gherkin_outline.rs).
 #[test]
-fn example_values_stop_the_run_but_secrets_do_not() {
+fn example_values_stop_a_recording_run_but_secrets_do_not() {
     let scenario = Scenario::parse_feature(OUTLINE);
     assert!(matches!(scenario.steps[0], Step::OpenApp { .. }));
     assert_eq!(
@@ -25,15 +28,15 @@ fn example_values_stop_the_run_but_secrets_do_not() {
         }
     );
     assert!(matches!(scenario.steps[2], Step::EnterText { .. }));
+    // As an outline the file is fine: every column is used, every row reads.
     let problems = Scenario::check_feature(OUTLINE);
-    let lines: Vec<_> = problems.iter().map(|p| p.line).collect();
-    assert_eq!(lines, [2], "{problems:?}");
-    assert!(problems[0].message.contains("Scenario Outline"));
-
+    assert!(problems.is_empty(), "{problems:?}");
     let draft = FeatureDraft::parse(OUTLINE);
     let checks = draft.check_steps();
-    assert!(matches!(checks[1], RowCheck::Problem { .. }));
-    assert!(matches!(checks[2], RowCheck::Ok { .. }));
+    assert!(
+        checks.iter().all(|c| matches!(c, RowCheck::Ok { .. })),
+        "{checks:?}"
+    );
 }
 
 #[test]

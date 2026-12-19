@@ -177,6 +177,8 @@ pub struct Inspector {
     feature_open: HashSet<PathBuf>,
     /// The scenario picked in the tree: feature file and scenario id.
     selected_scenario: Option<(PathBuf, String)>,
+    /// The example row picked under an outline (its key); `None` runs every row.
+    selected_row: Option<String>,
     /// Form, menu or confirmation open in the Features tree.
     tree_action: Option<features_panel::TreeAction>,
     /// Platforms chosen in the open feature or scenario form.
@@ -256,6 +258,7 @@ impl Inspector {
             features: vec![],
             feature_open: HashSet::new(),
             selected_scenario: None,
+            selected_row: None,
             tree_action: None,
             form_platforms: vec![],
             form_all_platforms: true,

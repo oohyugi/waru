@@ -443,7 +443,13 @@ impl Inspector {
                                 cx.notify();
                             }))
                     } else {
-                        button("scenario-run", "▶ Run", can_run)
+                        let label =
+                            match (self.scenario_rows.extra.is_outline(), &self.selected_row) {
+                                (false, _) => "▶ Run",
+                                (true, Some(_)) => "▶ Run row",
+                                (true, None) => "▶ Run all rows",
+                            };
+                        button("scenario-run", label, can_run)
                             .when(can_run, theme::on)
                             .on_click(cx.listener(|v, _, _, cx| v.run_scenario(cx)))
                     }),
@@ -680,10 +686,107 @@ impl Inspector {
         let blocking = draft.blocking_problem();
         body.child(background)
             .child(steps)
+            .children(self.examples_table(&draft, cx))
             .children(blocking.map(|m| text(m).text_xs().text_color(rgb(RECORD))))
             .child(label(
                 "Keywords (Given, When, Then, And) follow from each sentence, in the language picked above; the file is saved in English. Enter adds a row below. ↥ Background moves a step into the feature's Background, so every scenario runs it first. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.md.",
             ))
+    }
+
+    /// An outline's Examples, read-only (edit them with Edit as text). A click
+    /// on a row picks it, so Run runs only that row.
+    fn examples_table(&self, draft: &FeatureDraft, cx: &mut Context<Self>) -> Option<Div> {
+        let extra = &draft.extra;
+        if !extra.is_outline() {
+            return None;
+        }
+        let summary = self.selected_summary();
+        let rows = extra.rows();
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(heading("EXAMPLES"))
+            .child(
+                text(if rows.is_empty() {
+                    "No example rows yet: add an Examples table with Edit as text."
+                } else {
+                    "Each row runs the steps with its values in place of <column>. Click a row to run only it; edit the table with Edit as text."
+                })
+                .text_xs()
+                .text_color(rgb(MUTED)),
+            );
+        let cell = |value: &str| {
+            text(value.to_string())
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+        };
+        for (e, examples) in extra.examples.iter().enumerate() {
+            let mut table = div()
+                .flex()
+                .flex_col()
+                .rounded_sm()
+                .border_1()
+                .border_color(rgb(BORDER))
+                .child(div().px_2().py_1().text_xs().text_color(rgb(MUTED)).child(
+                    if examples.name.trim().is_empty() {
+                        "Examples".to_string()
+                    } else {
+                        format!("Examples: {}", examples.name.trim())
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .children(examples.header().iter().map(|h| cell(h))),
+                );
+            for (ri, row) in rows.iter().filter(|r| r.examples == e).enumerate() {
+                let selected = self.selected_row.as_deref() == Some(row.key.as_str());
+                let status = summary
+                    .as_ref()
+                    .and_then(|(_, s)| s.rows.iter().find(|r| r.key == row.key))
+                    .and_then(|r| r.on(self.platform()))
+                    .map(|p| {
+                        if p.changed {
+                            ("↻", WARN)
+                        } else {
+                            super::features_panel::status_mark(p.status)
+                        }
+                    })
+                    .unwrap_or(("·", MUTED));
+                let pick = summary.clone().map(|(path, s)| (path, s, row.key.clone()));
+                table = table.child(
+                    div()
+                        .id(SharedString::from(format!("examples-{e}-{ri}")))
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(rgb(BORDER))
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(rgb(SELECTED)))
+                        .hover(|s| s.bg(rgb(HOVER)))
+                        .children(row.values.iter().map(|(_, v)| cell(v)))
+                        .child(text(status.0).text_xs().text_color(rgb(status.1)))
+                        .on_click(cx.listener(move |v, _, window, cx| {
+                            if let Some((path, s, key)) = &pick {
+                                v.select_row(path, s, key, window, cx)
+                            }
+                        })),
+                );
+            }
+            section = section.child(table);
+        }
+        Some(section)
     }
 
     fn scenario_text_body(&self, editable: bool, cx: &mut Context<Self>) -> Div {
@@ -773,7 +876,9 @@ fn step_result<'a>(
     sentence: &str,
 ) -> Option<RowResult<'a>> {
     let (ran, result) = run.steps.get(index)?;
-    (Step::parse(ran) == Step::parse(sentence)).then(|| RowResult {
+    // A row of an outline ran with its values in place of `<column>`.
+    let sentence = waru_core::scenario::substitute(sentence, &run.values);
+    (Step::parse(ran) == Step::parse(&sentence)).then(|| RowResult {
         result: result.as_ref(),
         current: run.running && run.current == Some(index),
     })
