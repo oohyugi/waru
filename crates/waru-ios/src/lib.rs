@@ -430,11 +430,13 @@ pub fn parse_inventory(bytes: &[u8]) -> Result<Inventory> {
                     inventory.devices.push(Simulator {
                         serial: format!("ios:{}", udid(id)?),
                         name: name.into(),
+                        // `…SimRuntime.iOS-17-5` → `iOS 17.5`.
                         runtime: runtime
                             .rsplit('.')
                             .next()
                             .unwrap_or(runtime)
-                            .replace('-', " "),
+                            .replacen('-', " ", 1)
+                            .replace('-', "."),
                         booted: d["state"] == "Booted",
                     });
                 }
@@ -478,6 +480,7 @@ mod tests {
         let inventory = parse_inventory(br#"{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-17-5":[{"udid":"DC734379-87CC-42F7-9F55-3106F8D86D42","name":"Phone","state":"Booted","isAvailable":true},{"name":"Unavailable","isAvailable":false}],"com.apple.CoreSimulator.SimRuntime.tvOS-17-5":[{"name":"TV","isAvailable":true}]},"runtimes":[{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-17-5","name":"iOS 17.5","isAvailable":true},{"identifier":"tvOS","name":"tvOS","isAvailable":true}],"devicetypes":[{"identifier":"phone","name":"iPhone 13"},{"identifier":"watch","name":"Apple Watch"}]}"#).unwrap();
         assert_eq!(inventory.devices.len(), 1);
         assert!(inventory.devices[0].booted);
+        assert_eq!(inventory.devices[0].runtime, "iOS 17.5");
         assert!(is_ios(&inventory.devices[0].serial));
         assert_eq!(inventory.runtimes.len(), 1);
         assert_eq!(inventory.device_types.len(), 1);

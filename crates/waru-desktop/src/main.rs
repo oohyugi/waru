@@ -54,6 +54,12 @@ fn main() {
             .inspect_err(|e| eprintln!("Projects unavailable, saving to ./recordings: {e}"))
             .ok()
     };
+    // Older projects get the .gitignore new ones have (never changed if present).
+    if let Some(project) = workspace.as_ref().and_then(|w| w.active.as_ref())
+        && let Err(e) = project.ensure_gitignore()
+    {
+        eprintln!("[waru] .gitignore not written: {e}");
+    }
     let title = match workspace.as_ref().and_then(|w| w.active.as_ref()) {
         Some(project) => format!("waru. — {}", project.name()),
         None => "waru. — QA Automation".into(),

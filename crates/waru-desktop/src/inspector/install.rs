@@ -13,17 +13,22 @@ impl Inspector {
             cx.notify();
             return;
         }
-        let Some(serial) = self.serial.clone().filter(|s| waru_ios::is_ios(s)) else {
-            self.status = "Select a running iOS Simulator, then drop its .app bundle here.".into();
+        let Some(serial) = self.serial.clone() else {
+            self.status =
+                "Select a running emulator or simulator, then drop its .apk or .app here.".into();
             cx.notify();
             return;
         };
         if paths.len() != 1 {
-            self.status = "Drop one iOS Simulator .app bundle at a time.".into();
+            self.status = "Drop one app (.apk or iOS Simulator .app) at a time.".into();
             cx.notify();
             return;
         }
         let path = paths[0].clone();
+        if !waru_ios::is_ios(&serial) {
+            self.install_apk(serial, path, cx);
+            return;
+        }
         let ios = self.driver.ios.clone();
         let cancel = Cancellation::default();
         self.install_job = Some(cancel.clone());
@@ -71,6 +76,43 @@ impl Inspector {
                     }
                     Err(e) => v.status = format!("Install failed: {e}"),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// An Android `.apk` dropped on the window: installed on the selected
+    /// device (a reinstall keeps its data), then the app list is reloaded.
+    fn install_apk(&mut self, serial: String, path: PathBuf, cx: &mut Context<Self>) {
+        let devices = self.driver.clone();
+        let cancel = Cancellation::default();
+        self.install_job = Some(cancel.clone());
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.status = format!("Installing {name}…");
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let selected = serial.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { devices.install(&selected, &path, &cancel) })
+                .await;
+            let _ = this.update(cx, |v, cx| {
+                v.install_job = None;
+                if v.serial.as_ref() != Some(&serial) {
+                    return;
+                }
+                v.status = match result {
+                    Ok(_) => {
+                        v.apps_for = None;
+                        v.load_apps(cx);
+                        format!("{name} installed. Pick it in App to test.")
+                    }
+                    Err(e) => format!("Install failed: {e}"),
+                };
                 cx.notify();
             });
         })

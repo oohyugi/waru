@@ -74,6 +74,239 @@ impl Devices {
         }
     }
 }
+/// One target `waru devices` lists: a connected device, an Android Virtual
+/// Device or an iOS Simulator.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub platform: Platform,
+    /// `emulator`, `device` (connected over adb) or `simulator`.
+    pub kind: &'static str,
+    /// The AVD's or simulator's name, or the device's model.
+    pub name: String,
+    /// Set while it runs (adb serial, `ios:<UDID>`); a stopped simulator has
+    /// its `ios:<UDID>` too.
+    pub serial: Option<String>,
+    /// The iOS runtime (`iOS 18.2`), empty otherwise.
+    pub runtime: String,
+    pub running: bool,
+}
+/// A target `--boot` started (or found running). When this is dropped, a
+/// target it started is stopped again; one that was already running is left.
+pub struct Booted {
+    pub serial: String,
+    pub name: String,
+    pub started: bool,
+    emulator: Option<waru_android::avd::RunningEmulator>,
+    ios: Option<IosInspector>,
+}
+impl Drop for Booted {
+    fn drop(&mut self) {
+        // Dropping a started emulator stops it.
+        self.emulator.take();
+        if self.started
+            && let Some(ios) = &self.ios
+        {
+            let _ = ios.shutdown(&self.serial, &Cancellation::default());
+        }
+    }
+}
+
+impl Devices {
+    /// Connected devices, Android Virtual Devices and iOS Simulators. A tool
+    /// that is missing (no Android SDK, no Xcode) leaves its part out.
+    pub fn targets(&self, cancel: &Cancellation) -> Vec<Target> {
+        let mut out = vec![];
+        let manager = waru_android::avd::EmulatorManager::discover(self.android.clone());
+        let avds = manager
+            .inventory(cancel)
+            .map(|i| i.avds)
+            .unwrap_or_default();
+        let running: Vec<Device> = self.android.list_devices(cancel).unwrap_or_default();
+        for avd in &avds {
+            out.push(Target {
+                platform: Platform::Android,
+                kind: "emulator",
+                name: avd.name.clone(),
+                serial: avd.serial.clone(),
+                runtime: String::new(),
+                running: avd.serial.is_some(),
+            });
+        }
+        for d in running {
+            if avds
+                .iter()
+                .any(|a| a.serial.as_deref() == Some(d.serial.as_str()))
+            {
+                continue;
+            }
+            out.push(Target {
+                platform: Platform::Android,
+                kind: if d.serial.starts_with("emulator-") {
+                    "emulator"
+                } else {
+                    "device"
+                },
+                name: d.model.clone(),
+                running: d.state == ConnectionState::Ready,
+                serial: Some(d.serial),
+                runtime: String::new(),
+            });
+        }
+        if let Ok(inventory) = self.ios.inventory(cancel) {
+            for sim in inventory.devices {
+                out.push(Target {
+                    platform: Platform::Ios,
+                    kind: "simulator",
+                    name: sim.name,
+                    serial: Some(sim.serial),
+                    runtime: sim.runtime,
+                    running: sim.booted,
+                });
+            }
+        }
+        out
+    }
+    /// Starts the AVD or simulator called `name` (any case; a simulator also by
+    /// its UDID) and waits until it is ready; one already running is used as
+    /// it is. Other targets are stopped first unless `keep_others`.
+    pub fn boot(&self, name: &str, keep_others: bool, cancel: &Cancellation) -> Result<Booted> {
+        let wanted = name.trim();
+        let targets = self.targets(cancel);
+        let matches: Vec<&Target> = targets
+            .iter()
+            .filter(|t| t.kind != "device")
+            .filter(|t| {
+                t.name.eq_ignore_ascii_case(wanted)
+                    || t.serial.as_deref().is_some_and(|s| {
+                        s.eq_ignore_ascii_case(wanted)
+                            || s.strip_prefix("ios:")
+                                .is_some_and(|u| u.eq_ignore_ascii_case(wanted))
+                    })
+            })
+            .collect();
+        // Several simulators share a name across runtimes: a running one first,
+        // then the newest runtime (simctl lists runtimes oldest first).
+        let target = matches
+            .iter()
+            .find(|t| t.running)
+            .or_else(|| matches.last())
+            .copied()
+            .ok_or_else(|| {
+                let names: Vec<String> = targets
+                    .iter()
+                    .filter(|t| t.kind != "device")
+                    .map(|t| t.name.clone())
+                    .collect();
+                InspectError::new(
+                    "boot",
+                    if names.is_empty() {
+                        format!(
+                            "No AVD or simulator called “{wanted}”, and none found on this computer"
+                        )
+                    } else {
+                        format!(
+                            "No AVD or simulator called “{wanted}”; there are: {}",
+                            dedup(names).join(", ")
+                        )
+                    },
+                )
+            })?;
+        if target.running {
+            let serial = target.serial.clone().unwrap_or_default();
+            if !keep_others {
+                self.stop_other_targets(Some(&serial), cancel)?;
+            }
+            return Ok(Booted {
+                serial,
+                name: target.name.clone(),
+                started: false,
+                emulator: None,
+                ios: None,
+            });
+        }
+        if !keep_others {
+            self.stop_other_targets(None, cancel)?;
+        }
+        match target.platform {
+            Platform::Ios => {
+                let serial = target.serial.clone().unwrap_or_default();
+                self.ios.boot(&serial, cancel)?;
+                Ok(Booted {
+                    serial,
+                    name: target.name.clone(),
+                    started: true,
+                    emulator: None,
+                    ios: Some(self.ios.clone()),
+                })
+            }
+            _ => {
+                let manager = waru_android::avd::EmulatorManager::discover(self.android.clone());
+                let running = manager.start(&target.name, cancel)?;
+                Ok(Booted {
+                    serial: running.serial.clone(),
+                    name: target.name.clone(),
+                    started: true,
+                    emulator: Some(running),
+                    ios: None,
+                })
+            }
+        }
+    }
+    /// Installs an app on `serial`: an iOS Simulator `.app` bundle, or an
+    /// Android `.apk`. Returns what was installed, for the log.
+    pub fn install(
+        &self,
+        serial: &str,
+        path: &std::path::Path,
+        cancel: &Cancellation,
+    ) -> Result<String> {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match (ext.as_str(), is_ios(serial)) {
+            ("app", true) => {
+                let app = self.ios.install_app(serial, path, cancel)?;
+                Ok(format!("{} ({})", app.name, app.bundle_id))
+            }
+            ("apk", false) => {
+                self.android.install_apk(serial, path, cancel)?;
+                Ok(path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default())
+            }
+            ("app", false) => Err(InspectError::new(
+                "install",
+                format!(
+                    "{} is an iOS app, but {serial} is an Android device",
+                    path.display()
+                ),
+            )),
+            ("apk", true) => Err(InspectError::new(
+                "install",
+                format!(
+                    "{} is an Android app, but {serial} is an iOS Simulator",
+                    path.display()
+                ),
+            )),
+            _ => Err(InspectError::new(
+                "install",
+                format!(
+                    "{} is neither an iOS Simulator .app nor an Android .apk",
+                    path.display()
+                ),
+            )),
+        }
+    }
+}
+fn dedup(mut names: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|n| seen.insert(n.clone()));
+    names
+}
+
 impl DeviceInspector for Devices {
     fn list_devices(&self, cancel: &Cancellation) -> Result<Vec<Device>> {
         let android = self.android.list_devices(cancel).map(|mut devices| {

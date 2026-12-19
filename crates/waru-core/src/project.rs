@@ -37,6 +37,9 @@ pub struct Manifest {
     pub created_unix_ms: u64,
 }
 
+/// What a new project's `.gitignore` holds.
+pub const GITIGNORE: &str = "# Written by waru. Run results and recordings stay on this computer;\n# commit waru.project.json and features/.\nruns/\nrecordings/\n";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
     pub root: PathBuf,
@@ -82,7 +85,19 @@ impl Project {
             },
         };
         project.save()?;
+        project.ensure_gitignore()?;
         Ok(project)
+    }
+    /// Writes `.gitignore` (run results and recordings stay local; features
+    /// and the manifest go in git) unless the project already has one, which is
+    /// never changed. True when it was written.
+    pub fn ensure_gitignore(&self) -> Result<bool> {
+        let path = self.root.join(".gitignore");
+        if path.exists() {
+            return Ok(false);
+        }
+        write_atomic(&path, GITIGNORE)?;
+        Ok(true)
     }
     pub fn save(&self) -> Result<()> {
         let json = serde_json::to_string_pretty(&self.manifest).map_err(io)?;
@@ -210,6 +225,9 @@ impl Workspace {
         })
     }
     fn activate(&mut self, project: Project) -> Result<()> {
+        // An older project gets the .gitignore new ones have; a folder that
+        // cannot take one still opens.
+        let _ = project.ensure_gitignore();
         self.registry.add(&project.root);
         self.active = Some(project);
         self.registry.save(&self.config_dir)
@@ -406,6 +424,49 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn projects_get_a_gitignore_but_keep_their_own() {
+        let dir = temp("gitignore");
+        let made = Project::create(&dir.join("new"), "New").unwrap();
+        let text = fs::read_to_string(made.root.join(".gitignore")).unwrap();
+        assert!(
+            text.contains("\nruns/\n") && text.contains("\nrecordings/\n"),
+            "{text}"
+        );
+        assert!(!made.ensure_gitignore().unwrap());
+        // An older project with its own .gitignore: left as it is.
+        let old = dir.join("old");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(
+            old.join(MANIFEST),
+            r#"{"schema_version":1,"name":"Old","created_unix_ms":1}"#,
+        )
+        .unwrap();
+        fs::write(old.join(".gitignore"), "build/\n").unwrap();
+        let config = dir.join("config");
+        let mut ws =
+            Workspace::bootstrap(&config, &dir.join("none"), &dir.join("fallback")).unwrap();
+        ws.open_project(&old).unwrap();
+        assert_eq!(
+            fs::read_to_string(old.join(".gitignore")).unwrap(),
+            "build/\n"
+        );
+        // One without: opening it writes one.
+        let bare = dir.join("bare");
+        fs::create_dir_all(&bare).unwrap();
+        fs::write(
+            bare.join(MANIFEST),
+            r#"{"schema_version":1,"name":"Bare","created_unix_ms":1}"#,
+        )
+        .unwrap();
+        ws.open_project(&bare).unwrap();
+        assert_eq!(
+            fs::read_to_string(bare.join(".gitignore")).unwrap(),
+            GITIGNORE
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

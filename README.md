@@ -98,8 +98,12 @@ The `waru` command (crate `waru-cli`) runs scenarios without the desktop app and
 
 ```sh
 cargo build --release -p waru-cli                    # target/release/waru
-waru run [<project>] [--feature <slug>] [--tags "@smoke and not @wip"] \
-         [--platform android|ios] [--device <serial>] [--junit report.xml]
+waru check [<project>]                               # lint every feature, no device needed
+waru run [<project>] [--feature <slug>] [--scenario <title|id>] [--row <n|name>] \
+         [--tags "@smoke and not @wip"] [--platform android|ios] \
+         [--device <serial> | --boot <AVD or simulator name>] [--install <app or apk>] \
+         [--keep-others] [--junit report.xml]
+waru devices                                         # devices, AVDs and simulators to run on
 waru replay <recording-folder> [serial]              # one recording (older Evidence)
 waru rebuild <recording-folder>                      # print scenario.feature from session.json
 waru projects                                        # the projects the desktop app knows

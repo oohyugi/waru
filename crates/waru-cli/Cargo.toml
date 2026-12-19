@@ -12,3 +12,4 @@ path = "src/main.rs"
 [dependencies]
 waru-core = { path = "../waru-core" }
 waru-devices = { path = "../waru-devices" }
+libc = "0.2"

@@ -930,11 +930,19 @@ impl Project {
                 continue;
             };
             for s in &file.doc.scenarios {
-                if !s.targets(&file.platforms).contains(&filter.platform) {
+                if !s.targets(&file.platforms).contains(&filter.platform)
+                    || !filter.picks_scenario(s)
+                {
                     continue;
                 }
                 let tags = file.doc.tags_of(s);
-                for (row, scenario) in file.runnables(&s.id) {
+                for (number, (row, scenario)) in file.runnables(&s.id).into_iter().enumerate() {
+                    match &row {
+                        Some(row) if !filter.picks_row(number + 1, row) => continue,
+                        // A plain scenario has no rows to pick from.
+                        None if filter.row.is_some() => continue,
+                        _ => {}
+                    }
                     let row_tags = match &row {
                         Some(row) => with_tags(&tags, &row.tags),
                         None => tags.clone(),
@@ -1100,12 +1108,48 @@ impl Project {
     }
 }
 /// Which scenarios to run: on `platform`, of one feature (by slug) or all,
-/// and those whose tags match.
+/// one scenario or all, one example row or all, and those whose tags match.
 #[derive(Clone, Debug)]
 pub struct RunFilter {
     pub platform: Platform,
     pub feature: Option<String>,
+    /// A scenario by its title (any case; an outline's as written, with
+    /// `<column>`) or by its id (`b11d3935`, with or without `@id-`).
+    pub scenario: Option<String>,
+    /// An outline's row: its number among all the outline's rows (1-based),
+    /// its heading (`General #2`, any case) or its key.
+    pub row: Option<String>,
     pub tags: Option<crate::tags::TagExpr>,
+}
+impl RunFilter {
+    /// Everything on `platform`.
+    pub fn on(platform: Platform) -> Self {
+        Self {
+            platform,
+            feature: None,
+            scenario: None,
+            row: None,
+            tags: None,
+        }
+    }
+    /// Whether `s` is the scenario asked for (or none was).
+    pub fn picks_scenario(&self, s: &ScenarioDoc) -> bool {
+        self.scenario.as_ref().is_none_or(|wanted| {
+            let wanted = wanted.trim();
+            let id = wanted.strip_prefix("@id-").unwrap_or(wanted);
+            s.id == id || s.title.trim().eq_ignore_ascii_case(wanted)
+        })
+    }
+    /// Whether the `number`th row (1-based) of an outline, `row`, is the one
+    /// asked for (or none was).
+    pub fn picks_row(&self, number: usize, row: &crate::scenario::ExampleRow) -> bool {
+        self.row.as_ref().is_none_or(|wanted| {
+            let wanted = wanted.trim();
+            wanted.parse::<usize>().ok() == Some(number)
+                || row.key == wanted
+                || row.heading().eq_ignore_ascii_case(wanted)
+        })
+    }
 }
 /// One run of [`Project::plan_run`]: a scenario, or one row of an outline.
 #[derive(Clone, Debug)]
