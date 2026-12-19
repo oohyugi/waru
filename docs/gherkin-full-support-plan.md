@@ -105,7 +105,13 @@ pub struct ExamplesNode { tags, name, description, header: Vec<String>, rows: Ve
 
 ### Fase 2: `Example:`, `Scenario Outline` + `Examples`
 
-**Status: 2a selesai** (branch `feat/gherkin-outline`); 2b (editor grid tabel, rename kolom, highlight `<x>`, "Jadikan Outline") belum. Catatan implementasi 2a:
+**Status: selesai.** 2a di branch `feat/gherkin-outline`, 2b di `feat/gherkin-examples-editor`. Catatan 2b:
+- Tabel Examples diedit langsung di tab Scenario (`ScenarioRows.examples`, satu field per sel). Komentar, tag, dan deskripsi tabel tetap dari file.
+- Rename kolom diterapkan ke `<placeholder>` di judul dan step waktu field kolom kehilangan fokus (atau Enter), bukan tiap ketikan. Kalau tabel lain masih punya kolom dengan nama lama, step nggak diubah. Kunci baris ikut berubah, jadi histori run baris itu mulai baru.
+- `<x>` di dalam field step belum di-highlight (komponen input-nya nggak mendukung). Gantinya, di bawah step tampil chip kolom yang dipakai plus kalimat hasil substitusi dengan baris yang dipilih (atau baris pertama).
+- "⊞ Make Outline" di bawah step scenario biasa: jadi Outline dengan kolom `value` dan satu baris kosong.
+
+Catatan implementasi 2a:
 - Format hasil run: folder per baris, `runs/<id>/<platform>/<kunci baris>/<ms>.json`. Kunci = hash nama kolom + nilai (12 hex, `-2` dst. untuk baris kembar). Scenario biasa tetap di `runs/<id>/<platform>/<ms>.json`.
 - `FeatureFile::runnable` mengembalikan `None` untuk Outline; yang dipakai `runnable_row(id, key)` / `runnables(id)`. Placeholder diganti sekali jalan (nilai yang berisi `<lain>` nggak diganti lagi), termasuk di judul dan argumen step.
 - `ScenarioSummary` dapat `outline` dan `rows: Vec<RowSummary>`. Status Outline per platform: gagal kalau ada baris gagal, lulus kalau semua baris lulus, selain itu siap.
