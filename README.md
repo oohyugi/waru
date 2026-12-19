@@ -102,14 +102,14 @@ waru check [<project>]                               # lint every feature, no de
 waru run [<project>] [--feature <slug>] [--scenario <title|id>] [--row <n|name>] \
          [--tags "@smoke and not @wip"] [--platform android|ios] \
          [--device <serial> | --boot <AVD or simulator name>] [--install <app or apk>] \
-         [--keep-others] [--junit report.xml]
+         [--keep-others] [--junit report.xml] [--html report.html]
 waru devices                                         # devices, AVDs and simulators to run on
 waru replay <recording-folder> [serial]              # one recording (older Evidence)
 waru rebuild <recording-folder>                      # print scenario.feature from session.json
 waru projects                                        # the projects the desktop app knows
 ```
 
-Exit code: 0 passed, 1 failed, 2 nothing could run. `waru run --help` lists the options. Outside `waru.app`, iOS needs idb_companion from Homebrew or `WARU_IDB_COMPANION`; `scripts/bundle-macos.sh` puts `waru` inside the app next to the bundled one.
+Exit code: 0 passed, 1 failed, 2 nothing could run. `waru run --help` lists the options. [docs/ci.md](docs/ci.md) shows how scenarios get from QA's computer to CI, with GitHub Actions and GitLab CI examples. Outside `waru.app`, iOS needs idb_companion from Homebrew or `WARU_IDB_COMPANION`; `scripts/bundle-macos.sh` puts `waru` inside the app next to the bundled one.
 
 Development tools stay in the desktop binary:
 

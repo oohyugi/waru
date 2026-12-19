@@ -254,7 +254,7 @@ fn run_steps(
 const RUN_USAGE: &str =
     "usage: waru run [<project folder>] [--feature <slug>] [--scenario <title|id>] [--row <n|name>]
                 [--tags <expression>] [--platform android|ios] [--device <serial> | --boot <name>]
-                [--install <app or apk>]... [--keep-others] [--junit <file.xml>]
+                [--install <app or apk>]... [--keep-others] [--junit <file.xml>] [--html <file.html>]
 
 Checks the project, then runs its scenarios (each row of an outline) on one
 device, saves each result in the project's runs/, and exits 0 when all
@@ -277,7 +277,9 @@ run.
                     may be given more than once
   --keep-others     leave other emulators and simulators running (by default
                     they are shut down first, as in the app)
-  --junit           also write a JUnit XML report, for CI";
+  --junit           also write a JUnit XML report, for CI
+  --html            also write a report to open in a browser: one file, with
+                    each step and the screen of each failed step";
 
 const CHECK_USAGE: &str = "usage: waru check [<project folder>] [--feature <slug>]
 
@@ -539,6 +541,28 @@ fn devices_cli() -> i32 {
     0
 }
 
+/// The device's screen as a small JPEG (390 points wide), for the HTML report;
+/// `None` when it cannot be taken.
+fn failure_screen(devices: &Devices, serial: &str, cancel: &Cancellation) -> Option<Vec<u8>> {
+    let shot = devices
+        .screenshot(
+            serial,
+            cancel,
+            std::time::Instant::now() + std::time::Duration::from_secs(15),
+        )
+        .ok()?;
+    let image = image::RgbaImage::from_raw(shot.width, shot.height, shot.rgba)?;
+    let width = shot.width.min(390);
+    let height = (shot.height as u64 * width as u64 / shot.width.max(1) as u64) as u32;
+    let small = image::imageops::thumbnail(&image, width, height.max(1));
+    let rgb = image::DynamicImage::ImageRgba8(small).to_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 72)
+        .encode_image(&rgb)
+        .ok()?;
+    Some(jpeg)
+}
+
 /// Why a run found nothing: other platform, the tag filter, the row, drafts.
 fn why_nothing(
     project: &waru_core::project::Project,
@@ -614,6 +638,7 @@ fn run_project(args: &[String]) -> Result<bool, String> {
         (None, None, None, None, None, None);
     let (mut device, mut boot, mut junit, mut installs, mut keep_others) =
         (None, None, None, Vec::new(), false);
+    let mut html: Option<std::path::PathBuf> = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |name: &str| {
@@ -645,6 +670,7 @@ fn run_project(args: &[String]) -> Result<bool, String> {
             "--install" => installs.push(std::path::PathBuf::from(value("--install")?)),
             "--keep-others" => keep_others = true,
             "--junit" => junit = Some(std::path::PathBuf::from(value("--junit")?)),
+            "--html" => html = Some(std::path::PathBuf::from(value("--html")?)),
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option {other}\n\n{RUN_USAGE}"));
             }
@@ -783,6 +809,14 @@ fn run_project(args: &[String]) -> Result<bool, String> {
         planned.len(),
         on.label()
     );
+    let device_label = match &booted {
+        Some(b) => format!("{} ({serial})", b.name),
+        None => serial.clone(),
+    };
+    let run_started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
     let mut cases = vec![];
     for run in &planned {
         println!(
@@ -813,6 +847,18 @@ fn run_project(args: &[String]) -> Result<bool, String> {
                     .unwrap_or_else(|| "stopped before its last step".into())
             }),
             log: results.iter().map(waru_core::replay::step_line).collect(),
+            background: run.scenario.background,
+            not_run: run.scenario.steps[results.len().min(run.scenario.steps.len())..]
+                .iter()
+                .map(|s| s.sentence())
+                .collect(),
+            // Only the HTML report shows it; the screen is as the step left it.
+            screenshot: if passed || html.is_none() {
+                None
+            } else {
+                failure_screen(&devices, &serial, &cancel)
+            },
+            steps: results,
         });
     }
     let failed: Vec<&JunitCase> = cases.iter().filter(|c| c.failure.is_some()).collect();
@@ -829,6 +875,18 @@ fn run_project(args: &[String]) -> Result<bool, String> {
     );
     for case in &failed {
         println!("  {} {} › {}", paint(RED, "✗"), case.feature, case.name);
+    }
+    if let Some(path) = &html {
+        let page = waru_core::report::html(&waru_core::report::RunReport {
+            project: project.name().to_string(),
+            platform: on.label().to_string(),
+            device: device_label,
+            started_unix_ms: run_started,
+            cases: cases.clone(),
+        });
+        std::fs::write(path, page)
+            .map_err(|e| format!("HTML report not written to {}: {e}", path.display()))?;
+        println!("HTML report: {}", path.display());
     }
     if let Some(path) = junit {
         std::fs::write(&path, junit_xml(&cases))

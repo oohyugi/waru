@@ -1,6 +1,6 @@
 # Rencana: pisahin CLI dan desktop
 
-Status: fase 1 dan 2 selesai · 2026-12-19
+Status: fase 1, 2 dan 3 selesai · 2026-12-19
 
 ## Kondisi sekarang
 
@@ -140,6 +140,13 @@ Selesai kalau:
 - Tiap pesan error di atas punya test.
 
 ### Fase 3: report dan contoh CI
+
+**Status: selesai** (branch `feat/html-report`), kecuali contoh CI belum dijalanin di CI beneran. Catatan:
+- `waru-core/src/report.rs` (`RunReport`, `html`). Hasilnya satu file HTML tanpa script dan tanpa apa pun yang di-load dari luar. Isinya: verdict, ringkasan, bar lulus/gagal, kasus per feature (yang gagal kebuka sendiri), tiap step (Background ditandain), step yang belum jalan, plus filter "Show failed only" (CSS, tanpa JS). Ikut mode terang/gelap sistem.
+- Screenshot diambil CLI lewat `Devices::screenshot` setelah step gagal, cuma kalau ada `--html`. Ukurannya dikecilin jadi JPEG lebar 390 dan ditanam di HTML. Runner nggak diubah.
+- `JunitCase` dapat `steps`, `background`, `not_run`, `screenshot`. Dipakai bareng sama JUnit dan HTML.
+- Panduan dan contoh: [ci.md](ci.md), isinya alur QA → CI, kebutuhan job per platform, GitHub Actions iOS dan Android, plus GitLab CI.
+- Belum dicoba: contoh workflow di CI beneran, dan build `waru-cli` di Linux.
 
 - `--html <file>`: satu file HTML mandiri yang bisa dibuka tanpa server. Isinya ringkasan per feature, step dengan ✓/✗ dan durasinya, plus screenshot di step yang gagal. Screenshot-nya butuh runner nyimpan gambar waktu step gagal, dan ini perlu dicek dulu.
 - Alur QA → CI di docs: bikin scenario di desktop, commit `waru.project.json` dan `features/`, push, terus CI ngejalanin `waru check` dan `waru run`.

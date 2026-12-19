@@ -50,7 +50,7 @@ pub trait AppDriver: Send + Sync {
     ) -> Result<()>;
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
@@ -941,8 +941,8 @@ mod tests {
     }
 }
 
-/// One scenario run, for [`junit_xml`].
-#[derive(Clone, Debug)]
+/// One scenario run, for [`junit_xml`] and [`crate::report::html`].
+#[derive(Clone, Debug, Default)]
 pub struct JunitCase {
     pub feature: String,
     pub name: String,
@@ -951,6 +951,14 @@ pub struct JunitCase {
     pub failure: Option<String>,
     /// One line per step that ran, as `waru run` prints it.
     pub log: Vec<String>,
+    /// The steps that ran, in order.
+    pub steps: Vec<StepResult>,
+    /// How many of the first steps are the feature's Background.
+    pub background: usize,
+    /// The sentences of the steps after a failed one, which did not run.
+    pub not_run: Vec<String>,
+    /// The screen when it failed, as a JPEG.
+    pub screenshot: Option<Vec<u8>>,
 }
 /// A step's line in the log: `✓ 1. the user taps text "OK" — tapped (0.4s)`.
 pub fn step_line(r: &StepResult) -> String {
@@ -1040,7 +1048,7 @@ mod junit_tests {
             name: name.into(),
             seconds: 1.5,
             failure: failure.map(str::to_string),
-            log: vec![],
+            ..Default::default()
         };
         let xml = junit_xml(&[
             case("Login", "Open <page> #1", None),

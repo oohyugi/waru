@@ -7,6 +7,7 @@ pub mod process;
 pub mod project;
 pub mod recording;
 pub mod replay;
+pub mod report;
 pub mod scenario;
 pub mod session;
 pub mod tags;
