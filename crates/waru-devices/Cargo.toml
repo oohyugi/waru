@@ -1,0 +1,11 @@
+[package]
+name = "waru-devices"
+description = "waru. devices: Android (adb) and the iOS Simulator behind one interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+waru-core = { path = "../waru-core" }
+waru-ios = { path = "../waru-ios" }
+waru-android = { path = "../waru-android" }

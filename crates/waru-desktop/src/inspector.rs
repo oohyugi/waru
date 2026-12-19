@@ -51,7 +51,7 @@ fn time_label(t: SystemTime) -> String {
 }
 
 pub struct Inspector {
-    driver: Arc<crate::devices::Devices>,
+    driver: Arc<waru_devices::Devices>,
     simulators: simulators::Simulators,
     target_switch: Option<Cancellation>,
     install_job: Option<Cancellation>,
@@ -229,7 +229,7 @@ impl Inspector {
             .unwrap_or_default()
     }
     pub(super) fn platform(&self) -> core::feature::Platform {
-        crate::devices::Devices::platform(self.serial.as_deref().unwrap_or(""))
+        waru_devices::Devices::platform(self.serial.as_deref().unwrap_or(""))
     }
     pub fn new(
         adb: AdbInspector,
@@ -266,7 +266,7 @@ impl Inspector {
             evidence_open: true,
             rerecord_armed: None,
             run_all: None,
-            driver: Arc::new(crate::devices::Devices::new(adb)),
+            driver: Arc::new(waru_devices::Devices::new(adb)),
             simulators: simulators::Simulators::new(window, cx),
             target_switch: None,
             install_job: None,

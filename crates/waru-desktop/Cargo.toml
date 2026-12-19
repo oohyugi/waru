@@ -6,13 +6,14 @@ edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "waru"
+name = "waru-desktop"
 path = "src/main.rs"
 
 [dependencies]
 waru-core = { path = "../waru-core" }
 waru-ios = { path = "../waru-ios" }
 waru-android = { path = "../waru-android" }
+waru-devices = { path = "../waru-devices" }
 gpui = "=0.2.2"
 gpui-component = "=0.5.1"
 image.workspace = true

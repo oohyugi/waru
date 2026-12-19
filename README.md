@@ -92,17 +92,27 @@ scripts/bundle-macos.sh
 
 On first launch waru. creates a **Default** project in `~/Documents/waru/Default`. Older recordings in `./recordings` are moved into it.
 
-### Command line
+### Command line (`waru`)
+
+The `waru` command (crate `waru-cli`) runs scenarios without the desktop app and without its UI toolkit, for a terminal or CI. The desktop app is `waru-desktop`.
 
 ```sh
-cargo run -p waru-desktop -- --projects                          # list projects
-cargo run -p waru-desktop -- --replay <recording-folder> [serial]  # exit 0 when it passes
-cargo run -p waru-desktop -- --rebuild-scenario <recording-folder>
-cargo run -p waru-desktop -- --probe <serial>                    # capture without a window
-cargo run -p waru-desktop -- --probe-live <serial>
+cargo build --release -p waru-cli                    # target/release/waru
+waru run [<project>] [--feature <slug>] [--tags "@smoke and not @wip"] \
+         [--platform android|ios] [--device <serial>] [--junit report.xml]
+waru replay <recording-folder> [serial]              # one recording (older Evidence)
+waru rebuild <recording-folder>                      # print scenario.feature from session.json
+waru projects                                        # the projects the desktop app knows
 ```
 
-`--replay` currently runs the scenario of a recording folder (older Evidence), not a feature file.
+Exit code: 0 passed, 1 failed, 2 nothing could run. `waru run --help` lists the options. Outside `waru.app`, iOS needs idb_companion from Homebrew or `WARU_IDB_COMPANION`; `scripts/bundle-macos.sh` puts `waru` inside the app next to the bundled one.
+
+Development tools stay in the desktop binary:
+
+```sh
+cargo run -p waru-desktop -- --probe <serial>        # capture without a window
+cargo run -p waru-desktop -- --probe-live <serial>
+```
 
 ### Environment variables
 
@@ -113,7 +123,7 @@ cargo run -p waru-desktop -- --probe-live <serial>
 | `WARU_OUTPUT` | force a recording folder |
 | `WARU_INPUT_n` | value of a password field (`<INPUT_n>`) during replay |
 | `WARU_HIERARCHY=dump` | use `uiautomator dump` instead of the helper |
-| `WARU_PROBE_SECS` | stream length for `--probe-live` |
+| `WARU_PROBE_SECS` | stream length for `waru-desktop --probe-live` |
 
 ADB is looked up in `WARU_ADB`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the standard macOS SDK location, then `PATH`.
 

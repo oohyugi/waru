@@ -1,6 +1,6 @@
 # Rencana: pisahin CLI dan desktop
 
-Status: draft · 2026-12-19
+Status: fase 1 selesai · 2026-12-19
 
 ## Kondisi sekarang
 
@@ -92,6 +92,12 @@ Exit code dipakai sama di semua perintah: **0** semua lulus, **1** ada scenario 
 
 ### Fase 1: pisahin, tanpa ubah perilaku
 
+**Status: selesai** (branch `feat/waru-cli`). Catatan:
+- `waru-cli` (binary `waru`) butuh 96 paket, sedangkan `waru-desktop` 464. `gpui` nggak ada di tree CLI.
+- Binary desktop sekarang `waru-desktop`. Flag `run`, `--replay`, `--rebuild-scenario`, dan `--projects` dihapus tanpa masa transisi (keputusan 4). Yang tersisa di desktop cuma `--probe`, `--probe-live`, dan `--smoke-*`.
+- `scripts/bundle-macos.sh` naruh `waru` di `waru.app/Contents/MacOS` juga, di sebelah `waru-desktop`, jadi CLI di dalam app nemu `idb_companion` yang dibawa app.
+- `Workspace::open_default()` (waru-core) dan `Devices::discover()` (waru-devices) dipakai bareng sama desktop dan CLI.
+
 - Bikin crate `waru-devices`. Pindahin `Devices` dari `waru-desktop/src/devices.rs`, terus desktop pakai crate itu.
 - Bikin crate `waru-cli`. Pindahin `run`, `--replay`, `--rebuild-scenario`, dan `--projects` jadi `run`, `replay`, `rebuild`, dan `projects`.
 - Di binary desktop, flag lama tetap jalan buat sementara, plus pesan di stderr: "`--replay` pindah ke `waru replay`". `--probe` dan `--smoke-*` tetap di desktop.
@@ -144,10 +150,10 @@ Selesai kalau contoh GitHub Actions-nya jalan di repo contoh, dan report HTML ke
 
 ## Keputusan yang perlu diambil
 
-1. **Nama binary.** Saran: CLI jadi `waru` (yang diketik orang di terminal dan CI), sedangkan desktop jadi `waru-desktop` di dalam `waru.app`. Konsekuensinya, script bundle dan README ikut berubah. Opsi lain: CLI `waru-cli` dan desktop tetap `waru`.
+1. ✅ **Nama binary:** CLI `waru`, desktop `waru-desktop`. Saran awal: CLI jadi `waru` (yang diketik orang di terminal dan CI), sedangkan desktop jadi `waru-desktop` di dalam `waru.app`. Konsekuensinya, script bundle dan README ikut berubah. Opsi lain: CLI `waru-cli` dan desktop tetap `waru`.
 2. **Hasil run di CI.** Saran: cukup jadi artifact (JUnit, HTML, dan `runs/` kalau perlu), sedangkan histori di desktop tetap lokal (`runs/` di-gitignore). Opsi lain: desktop bisa import folder hasil CI, atau `runs/` di-commit.
 3. **Boot device di CI.** Saran: dukung dua-duanya, device yang dinyalain CI sendiri dan `--boot` dari CLI.
-4. **Flag lama di binary desktop.** Saran: tetap jalan dengan peringatan selama satu rilis, terus dihapus.
+4. ✅ **Flag lama di binary desktop:** langsung dihapus. (Saran awal: tetap jalan dengan peringatan selama satu rilis.)
 5. **Distribusi CLI.** Opsi: `cargo install --path crates/waru-cli`, binary di GitHub Releases, atau Homebrew tap. Saran: mulai dari `cargo install`, terus tambah GitHub Releases waktu fase 3.
 
 ## Urutan & perkiraan

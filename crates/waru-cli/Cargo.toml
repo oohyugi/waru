@@ -1,0 +1,14 @@
+[package]
+name = "waru-cli"
+description = "waru: run waru. scenarios from a terminal or CI (no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "waru"
+path = "src/main.rs"
+
+[dependencies]
+waru-core = { path = "../waru-core" }
+waru-devices = { path = "../waru-devices" }

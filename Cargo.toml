@@ -1,5 +1,12 @@
 [workspace]
-members = ["crates/waru-core", "crates/waru-android", "crates/waru-ios", "crates/waru-desktop"]
+members = [
+    "crates/waru-core",
+    "crates/waru-android",
+    "crates/waru-ios",
+    "crates/waru-devices",
+    "crates/waru-cli",
+    "crates/waru-desktop",
+]
 resolver = "2"
 
 [workspace.package]

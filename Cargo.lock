@@ -6600,6 +6600,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "waru-cli"
+version = "0.1.0"
+dependencies = [
+ "waru-core",
+ "waru-devices",
+]
+
+[[package]]
 name = "waru-core"
 version = "0.1.0"
 dependencies = [
@@ -6619,6 +6627,16 @@ dependencies = [
  "image",
  "libc",
  "serde_json",
+ "waru-android",
+ "waru-core",
+ "waru-devices",
+ "waru-ios",
+]
+
+[[package]]
+name = "waru-devices"
+version = "0.1.0"
+dependencies = [
  "waru-android",
  "waru-core",
  "waru-ios",
