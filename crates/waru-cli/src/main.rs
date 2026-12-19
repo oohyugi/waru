@@ -766,6 +766,10 @@ fn run_project(args: &[String]) -> Result<bool, String> {
             .stop_other_targets(Some(&serial), &cancel)
             .map_err(|e| e.to_string())?;
     }
+    // Every app is checked first, so a wrong one installs none.
+    for path in &installs {
+        Devices::can_install(&serial, path).map_err(|e| e.message)?;
+    }
     for path in &installs {
         let installed = devices
             .install(&serial, path, &cancel)

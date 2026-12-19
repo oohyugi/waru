@@ -119,7 +119,7 @@ Selesai kalau:
 - Install `.apk` baru dibikin (`AdbInspector::install_apk`, `adb install -r`) dan dipakai juga waktu file di-drop ke desktop.
 - `.gitignore` ditulis waktu bikin project dan waktu buka project (`Workspace::activate`). Kalau udah ada, file-nya nggak diubah.
 - Sekalian dibenerin: nama runtime simulator dulu kebaca `iOS 17 5`, sekarang `iOS 17.5` (kelihatan juga di pemilih simulator desktop). Terus, CLI sekarang berhenti diam-diam kalau pipe-nya ditutup (`waru … | head`), nggak panic lagi.
-- Belum dites di device: install `.apk` dan `--boot` AVD Android, karena di mesin ini nggak ada emulator yang nyala buat dites. Jalur iOS (boot simulator yang mati, install `.app`, pakai simulator yang udah nyala) udah dites di simulator.
+- Dites di device: `--boot` AVD Android dari keadaan mati dan yang udah nyala, install `.apk` di AVD, boot simulator iOS yang mati, install `.app`, dan pakai simulator yang udah nyala. Kalau salah satu `--install` beda platform, nggak ada app yang di-install (semua dicek dulu).
 
 - `waru check`: jalanin `Scenario::check_feature` ke semua feature. Error dan warning dicetak dengan `file:baris`, dan exit 1 kalau ada error. `waru run` juga jalanin check dulu dan berhenti kalau ada error.
 - `--scenario <judul|id>` dan `--row <nomor|kunci>`: filter tambahan di `RunFilter`.
