@@ -44,9 +44,13 @@ Feature: Shop
 ";
 
 fn project() -> Project {
+    // Tests run in parallel threads of one process, and the clock may not tell
+    // them apart: a counter keeps each test's folder its own.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let root = std::env::temp_dir().join(format!(
-        "waru-tags-{}-{:?}",
+        "waru-tags-{}-{}-{:?}",
         std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         std::time::SystemTime::now()
     ));
     let project = Project::create(&root, "QA").unwrap();
