@@ -183,7 +183,7 @@ Dua langkah:
 
 ## Di luar scope
 
-- `waru --replay <recording folder>` dan `scenario.feature` per-rekaman tetap satu scenario. Lint `only_first_scenario` tetap ada. Full Gherkin berlaku untuk `features/<slug>.feature` di project.
+- `waru replay <recording folder>` dan `scenario.feature` per-rekaman tetap satu scenario. Lint `only_first_scenario` tetap ada. Full Gherkin berlaku untuk `features/<slug>.feature` di project.
 - Hook (`Before`/`After`) dan step definition kustom: waru. sengaja punya vocabulary tetap.
 - Keyword bahasa selain EN/ID: cukup lewat lang pack.
 

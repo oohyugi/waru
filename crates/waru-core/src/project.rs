@@ -162,6 +162,13 @@ impl Workspace {
     /// - otherwise a project named [`DEFAULT_NAME`] is made in `fallback_root`.
     ///
     /// The active project is the one open last, else the first that still opens.
+    /// The user's workspace: [`config_dir`], the current folder as the legacy
+    /// project, and [`default_project_root`] as the fallback.
+    pub fn open_default() -> Result<Self> {
+        let cwd =
+            std::env::current_dir().map_err(|e| InspectError::new("project", e.to_string()))?;
+        Self::bootstrap(&config_dir(), &cwd, &default_project_root())
+    }
     pub fn bootstrap(config_dir: &Path, legacy: &Path, fallback_root: &Path) -> Result<Self> {
         let (mut registry, mut changed) = match Registry::load(config_dir)? {
             Some(registry) => (registry, false),

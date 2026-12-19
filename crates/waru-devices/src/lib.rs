@@ -1,3 +1,5 @@
+//! Android devices (adb) and iOS Simulators behind one [`DeviceInspector`],
+//! shared by the desktop app and the CLI.
 use std::{sync::Arc, time::Instant};
 use waru_android::{AdbInspector, automation::AndroidDriver};
 use waru_core::{feature::Platform, live::LiveHandle, replay::AppDriver, *};
@@ -8,6 +10,10 @@ pub struct Devices {
     pub ios: IosInspector,
 }
 impl Devices {
+    /// adb and the iOS Simulator tools, found on this machine.
+    pub fn discover() -> Self {
+        Self::new(AdbInspector::discover())
+    }
     pub fn new(android: AdbInspector) -> Self {
         Self {
             android,
