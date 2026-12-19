@@ -20,6 +20,7 @@ pub use crate::lang::Lang;
 pub const RECORDING_FEATURE: &str = "scenario.feature";
 use crate::gherkin::{
     self, Document, ErrorKind, Examples, ScenarioKind, StepArgument, StepKeyword, StepNode,
+    TableRow,
 };
 
 /// How a quoted value identifies an element.
@@ -468,6 +469,20 @@ impl ScenarioExtra {
             }
         })
     }
+    /// Turns a scenario into an outline, with an Examples table to fill in
+    /// (one `value` column, one empty row) if it has none.
+    pub fn make_outline(&mut self) {
+        self.kind = ScenarioKind::Outline;
+        if self.examples.is_empty() {
+            self.examples.push(Examples {
+                table: vec![
+                    TableRow::new(vec!["value".into()]),
+                    TableRow::new(vec![String::new()]),
+                ],
+                ..Examples::default()
+            });
+        }
+    }
     /// Whether some `Examples` table has a column `name`.
     pub fn is_column(&self, name: &str) -> bool {
         self.examples
@@ -599,6 +614,10 @@ pub fn substitute(text: &str, values: &[(String, String)]) -> String {
     }
     out.push_str(rest);
     out
+}
+/// `text` with each `<old>` written as `<new>`, for a renamed column.
+pub fn rename_placeholder(text: &str, old: &str, new: &str) -> String {
+    substitute(text, &[(old.to_string(), format!("<{new}>"))])
 }
 fn row_key(values: &[(String, String)]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;

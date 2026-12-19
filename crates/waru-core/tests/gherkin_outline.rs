@@ -4,7 +4,7 @@ use std::{fs, path::PathBuf};
 use waru_core::{
     feature::{FeatureFile, Platform, ScenarioStatus},
     project::Project,
-    scenario::{FeatureDraft, RowCheck, Scenario, Step, substitute},
+    scenario::{FeatureDraft, RowCheck, Scenario, Step, rename_placeholder, substitute},
 };
 
 const LOGIN: &str = "Feature: Login
@@ -201,4 +201,30 @@ fn outline_problems_point_at_the_line() {
     let problems = Scenario::check_feature(bare);
     assert_eq!(problems[0].line, 2);
     assert!(problems[0].message.contains("add one"));
+}
+
+#[test]
+fn a_scenario_becomes_an_outline_and_columns_rename() {
+    let mut draft = FeatureDraft::parse(
+        "Feature: Login\n  Scenario: Log in\n    When the user enters \"a@b.c\" into text \"Email\"\n",
+    );
+    draft.extra.make_outline();
+    draft.steps[0] = "the user enters \"<value>\" into text \"Email\"".into();
+    draft.extra.examples[0].table[1].cells[0] = "a@b.c".into();
+    let text = draft.compose();
+    assert!(text.contains("Scenario Outline: Log in"), "{text}");
+    assert!(text.contains("| value |"), "{text}");
+    assert!(
+        Scenario::check_feature(&text).is_empty(),
+        "{:?}",
+        Scenario::check_feature(&text)
+    );
+    // A second call keeps the table it has.
+    draft.extra.make_outline();
+    assert_eq!(draft.extra.examples.len(), 1);
+
+    assert_eq!(
+        rename_placeholder("<value> and <values> <value>", "value", "email"),
+        "<email> and <values> <email>"
+    );
 }

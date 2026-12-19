@@ -138,7 +138,9 @@ A `Scenario Outline` runs its steps once per row of its `Examples` tables, with 
 - A row's results are kept under `runs/<id>/<platform>/<row key>/`, where the key is a hash of the row's column names and values: moving a row keeps its history, while changing a value or renaming a column starts a new one.
 - The outline fails while one of its rows does, and passes once every row passed.
 - The lint flags a `<name>` without a column, a column no step uses, an outline without Examples, and a row whose values make an unknown step (on that row's line).
-- In the Features panel the rows show below the outline with their status. **Run all rows** runs every row; a click on a row (in the panel or in the Scenario tab's EXAMPLES table) picks it, and **Run row** runs only that one. Edit the table with **Edit as text**.
+- In the Features panel the rows show below the outline with their status. **Run all rows** runs every row; a click on a row in the panel, or on the mark in front of it in the Scenario tab's EXAMPLES table, picks it, and **Run row** runs only that one.
+- The EXAMPLES tables are edited in place: cells, **+ Add row**, **+** for a column, **×** to remove a row, column or table, and **+ Add Examples table** (it starts with the first table's columns). Renaming a column renames its `<placeholder>` in the title and steps once the field loses focus, unless another table still has a column of the old name. A step that uses columns shows them, with the sentence it makes with the picked (or first) row.
+- **⊞ Make Outline**, below the steps of a plain scenario, turns it into an outline with a `value` column to rename and fill in.
 
 ## Editing a scenario
 

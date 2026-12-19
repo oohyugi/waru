@@ -23,6 +23,21 @@ pub(super) struct ScenarioRows {
     /// `background_arguments` follow the rows as they are added, removed or moved.
     pub extra: ScenarioExtra,
     pub background_arguments: Vec<Option<StepArgument>>,
+    /// An outline's Examples tables as cells; they replace `extra.examples`
+    /// in the draft.
+    pub examples: Vec<ExamplesRows>,
+}
+
+/// One `Examples` table as editable cells.
+pub(super) struct ExamplesRows {
+    /// Comments, tags and description, kept as loaded.
+    pub base: gherkin::Examples,
+    pub name: Entity<InputState>,
+    pub header: Vec<Entity<InputState>>,
+    /// Column names as last committed: a renamed column renames its
+    /// `<placeholder>` in the steps when its field loses focus.
+    pub names: Vec<String>,
+    pub rows: Vec<Vec<Entity<InputState>>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,6 +134,12 @@ impl Inspector {
             .iter()
             .map(|s| self.new_field(s, Some(RowKind::Step), window, cx))
             .collect();
+        let examples = draft
+            .extra
+            .examples
+            .iter()
+            .map(|e| self.examples_rows(e, window, cx))
+            .collect();
         self.scenario_rows = ScenarioRows {
             feature: draft.feature.clone(),
             title: Some(title),
@@ -127,7 +148,207 @@ impl Inspector {
             steps,
             extra: draft.extra.clone(),
             background_arguments: draft.background_arguments.clone(),
+            examples,
         };
+    }
+    /// A table's cells as fields; header fields commit renames on blur.
+    fn examples_rows(
+        &mut self,
+        examples: &gherkin::Examples,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ExamplesRows {
+        let name = self.new_field(&examples.name, None, window, cx);
+        let header: Vec<_> = examples
+            .header()
+            .iter()
+            .map(|h| self.new_column_field(h, window, cx))
+            .collect();
+        let rows = examples
+            .table
+            .iter()
+            .skip(1)
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| self.new_field(c, None, window, cx))
+                    .collect()
+            })
+            .collect();
+        ExamplesRows {
+            base: examples.clone(),
+            name,
+            header,
+            names: examples.header().to_vec(),
+            rows,
+        }
+    }
+    fn new_column_field(
+        &mut self,
+        value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let input = self.new_field(value, None, window, cx);
+        cx.subscribe_in(&input, window, |v, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Blur | InputEvent::PressEnter { .. } = event {
+                v.commit_column_names(window, cx);
+            }
+        })
+        .detach();
+        input
+    }
+    /// Renames `<old>` to `<new>` in the title and steps for each column whose
+    /// name changed, unless another table still has a column `old` or the new
+    /// name is empty or taken in its table.
+    fn commit_column_names(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = |e: &Entity<InputState>, cx: &App| e.read(cx).value().trim().to_string();
+        let mut renames = vec![];
+        for t in 0..self.scenario_rows.examples.len() {
+            let table = &self.scenario_rows.examples[t];
+            let current: Vec<String> = table.header.iter().map(|h| value(h, cx)).collect();
+            for (i, new) in current.iter().enumerate() {
+                let old = table.names.get(i).cloned().unwrap_or_default();
+                if *new == old {
+                    continue;
+                }
+                let taken = current.iter().filter(|c| *c == new).count() > 1;
+                if !new.is_empty() && !taken && !old.is_empty() {
+                    renames.push((t, old, new.clone()));
+                }
+            }
+            self.scenario_rows.examples[t].names = current;
+        }
+        for (_, old, new) in renames {
+            let still_used = self
+                .scenario_rows
+                .examples
+                .iter()
+                .any(|e| e.names.contains(&old));
+            if still_used {
+                continue;
+            }
+            let fields: Vec<_> = self
+                .scenario_rows
+                .steps
+                .iter()
+                .chain(self.scenario_rows.title.iter())
+                .cloned()
+                .collect();
+            for field in fields {
+                let text = field.read(cx).value().to_string();
+                let renamed = waru_core::scenario::rename_placeholder(&text, &old, &new);
+                if renamed != text {
+                    field.update(cx, |s, cx| s.set_value(renamed, window, cx));
+                }
+            }
+            self.status = format!("Column renamed: <{old}> is now <{new}> in the steps.");
+        }
+        cx.notify();
+    }
+    /// Turns the scenario into an outline with an Examples table to fill in.
+    fn make_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.replay_running() {
+            return;
+        }
+        let mut extra = self.scenario_rows.extra.clone();
+        extra.examples.clear();
+        extra.make_outline();
+        self.scenario_rows.extra.kind = extra.kind;
+        if self.scenario_rows.examples.is_empty() {
+            let table = self.examples_rows(&extra.examples[0], window, cx);
+            self.scenario_rows.examples.push(table);
+        }
+        self.status =
+            "Outline: put <value> in a step, rename the column, and add a row per case.".into();
+        cx.notify();
+    }
+    fn add_examples_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A new table starts with the first table's columns.
+        let names = self
+            .scenario_rows
+            .examples
+            .first()
+            .map(|t| t.names.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| vec!["value".into()]);
+        let empty = vec![String::new(); names.len()];
+        let examples = gherkin::Examples {
+            table: vec![gherkin::TableRow::new(names), gherkin::TableRow::new(empty)],
+            ..gherkin::Examples::default()
+        };
+        let table = self.examples_rows(&examples, window, cx);
+        self.scenario_rows.examples.push(table);
+        cx.notify();
+    }
+    fn add_example_column(&mut self, t: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(table) = self.scenario_rows.examples.get(t) else {
+            return;
+        };
+        let mut n = table.header.len() + 1;
+        while table.names.contains(&format!("column{n}")) {
+            n += 1;
+        }
+        let name = format!("column{n}");
+        let rows = table.rows.len();
+        let header = self.new_column_field(&name, window, cx);
+        let cells: Vec<_> = (0..rows)
+            .map(|_| self.new_field("", None, window, cx))
+            .collect();
+        let table = &mut self.scenario_rows.examples[t];
+        table.header.push(header);
+        table.names.push(name);
+        for (row, cell) in table.rows.iter_mut().zip(cells) {
+            row.push(cell);
+        }
+        cx.notify();
+    }
+    fn remove_example_column(&mut self, t: usize, c: usize, cx: &mut Context<Self>) {
+        if let Some(table) = self.scenario_rows.examples.get_mut(t)
+            && c < table.header.len()
+        {
+            table.header.remove(c);
+            if c < table.names.len() {
+                table.names.remove(c);
+            }
+            for row in &mut table.rows {
+                if c < row.len() {
+                    row.remove(c);
+                }
+            }
+        }
+        cx.notify();
+    }
+    fn add_example_row(&mut self, t: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(columns) = self.scenario_rows.examples.get(t).map(|e| e.header.len()) else {
+            return;
+        };
+        let cells: Vec<_> = (0..columns.max(1))
+            .map(|_| self.new_field("", None, window, cx))
+            .collect();
+        if let Some(first) = cells.first() {
+            first.update(cx, |s, cx| s.focus(window, cx));
+        }
+        self.scenario_rows.examples[t].rows.push(cells);
+        cx.notify();
+    }
+    fn remove_example_row(&mut self, t: usize, r: usize, cx: &mut Context<Self>) {
+        if let Some(table) = self.scenario_rows.examples.get_mut(t)
+            && r < table.rows.len()
+        {
+            table.rows.remove(r);
+            // Comments of the rows after it stay with their rows.
+            if r + 1 < table.base.table.len() {
+                table.base.table.remove(r + 1);
+            }
+        }
+        cx.notify();
+    }
+    fn remove_examples_table(&mut self, t: usize, cx: &mut Context<Self>) {
+        if t < self.scenario_rows.examples.len() {
+            self.scenario_rows.examples.remove(t);
+        }
+        cx.notify();
     }
     fn rows_of(&self, kind: RowKind) -> &Vec<Entity<InputState>> {
         match kind {
@@ -226,7 +447,37 @@ impl Inspector {
             background: rows.background.iter().map(value).collect(),
             steps: rows.steps.iter().map(value).collect(),
             lang: self.lang(),
-            extra: rows.extra.clone(),
+            extra: ScenarioExtra {
+                examples: rows
+                    .examples
+                    .iter()
+                    .map(|e| {
+                        let row = |i: usize, cells: Vec<String>| gherkin::TableRow {
+                            comments: e
+                                .base
+                                .table
+                                .get(i)
+                                .map(|r| r.comments.clone())
+                                .unwrap_or_default(),
+                            cells,
+                            line: e.base.table.get(i).map(|r| r.line).unwrap_or_default(),
+                        };
+                        let mut table = vec![row(0, e.header.iter().map(value).collect())];
+                        table.extend(
+                            e.rows
+                                .iter()
+                                .enumerate()
+                                .map(|(i, r)| row(i + 1, r.iter().map(value).collect())),
+                        );
+                        gherkin::Examples {
+                            name: value(&e.name),
+                            table,
+                            ..e.base.clone()
+                        }
+                    })
+                    .collect(),
+                ..rows.extra.clone()
+            },
             background_arguments: rows.background_arguments.clone(),
         }
     }
@@ -616,6 +867,14 @@ impl Inspector {
         // Steps, with the last run's result under each.
         let mut steps = div().flex().flex_col().gap_2().child(heading("STEPS"));
         let count = self.scenario_rows.steps.len();
+        // An outline's steps show what they read with the picked (or first) row.
+        let example = {
+            let rows = draft.extra.rows();
+            rows.iter()
+                .find(|r| Some(&r.key) == self.selected_row.as_ref())
+                .or(rows.first())
+                .cloned()
+        };
         for (i, ((input, check), sentence)) in self
             .scenario_rows
             .steps
@@ -676,6 +935,36 @@ impl Inspector {
                     .child(TextField::new(input).w(row_w).disabled(!editable));
             if let Some(message) = problem {
                 row = row.child(text(message).text_xs().text_color(rgb(RECORD)));
+            } else if let Some(example) = &example
+                && draft.extra.uses_example_value(sentence)
+            {
+                let columns: Vec<String> = waru_core::scenario::placeholders(sentence)
+                    .filter(|n| draft.extra.is_column(n))
+                    .map(|n| format!("<{n}>"))
+                    .collect();
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .text_xs()
+                        .children(columns.into_iter().map(|c| {
+                            text(c)
+                                .px_1()
+                                .rounded_sm()
+                                .border_1()
+                                .border_color(rgb(ACCENT))
+                                .text_color(rgb(ACCENT))
+                        }))
+                        .child(
+                            text(format!(
+                                "{}: {}",
+                                example.heading(),
+                                waru_core::scenario::substitute(sentence, &example.values)
+                            ))
+                            .text_color(rgb(MUTED)),
+                        ),
+                );
             }
             row = row.children(result.and_then(|r| r.detail()));
             steps = steps.child(row);
@@ -686,19 +975,53 @@ impl Inspector {
         let blocking = draft.blocking_problem();
         body.child(background)
             .child(steps)
-            .children(self.examples_table(&draft, cx))
+            .children(self.examples_table(&draft, editable, cx))
             .children(blocking.map(|m| text(m).text_xs().text_color(rgb(RECORD))))
             .child(label(
                 "Keywords (Given, When, Then, And) follow from each sentence, in the language picked above; the file is saved in English. Enter adds a row below. ↥ Background moves a step into the feature's Background, so every scenario runs it first. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.md.",
             ))
     }
 
-    /// An outline's Examples, read-only (edit them with Edit as text). A click
-    /// on a row picks it, so Run runs only that row.
-    fn examples_table(&self, draft: &FeatureDraft, cx: &mut Context<Self>) -> Option<Div> {
+    /// An outline's Examples as editable tables: cells, columns, rows and
+    /// tables can be added and removed; a renamed column renames its
+    /// `<placeholder>` in the steps. The mark in front of a row shows its last
+    /// run and picks it, so Run runs only that row.
+    fn examples_table(
+        &self,
+        draft: &FeatureDraft,
+        editable: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
         let extra = &draft.extra;
+        let small = |id: SharedString, label: &'static str| {
+            div()
+                .id(id)
+                .px_1()
+                .rounded_sm()
+                .text_xs()
+                .text_color(rgb(MUTED))
+                .when(editable, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+                })
+                .child(label)
+        };
         if !extra.is_outline() {
-            return None;
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        small("make-outline".into(), "⊞ Make Outline")
+                            .on_click(cx.listener(|v, _, window, cx| v.make_outline(window, cx))),
+                    )
+                    .child(
+                        text("Runs these steps once per row of a table.")
+                            .text_xs()
+                            .text_color(rgb(MUTED)),
+                    ),
+            );
         }
         let summary = self.selected_summary();
         let rows = extra.rows();
@@ -708,52 +1031,76 @@ impl Inspector {
             .gap_2()
             .child(heading("EXAMPLES"))
             .child(
-                text(if rows.is_empty() {
-                    "No example rows yet: add an Examples table with Edit as text."
-                } else {
-                    "Each row runs the steps with its values in place of <column>. Click a row to run only it; edit the table with Edit as text."
-                })
-                .text_xs()
-                .text_color(rgb(MUTED)),
+                text("Each row runs the steps with its values in place of <column>. Click the mark in front of a row to run only it; renaming a column renames it in the steps.")
+                    .text_xs()
+                    .text_color(rgb(MUTED)),
             );
-        let cell = |value: &str| {
-            text(value.to_string())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_xs()
-        };
-        for (e, examples) in extra.examples.iter().enumerate() {
-            let mut table = div()
+        // Cells share the width left after the row's mark and × buttons.
+        let width = super::recorder::SESSION_FIELD_W - 18. - 44.;
+        for (t, table) in self.scenario_rows.examples.iter().enumerate() {
+            let columns = table.header.len().max(1);
+            let cell_w = px(((width - 4. * (columns as f32 - 1.)) / columns as f32).max(56.));
+            let mut grid = div()
                 .flex()
                 .flex_col()
+                .gap_1()
+                .p_2()
                 .rounded_sm()
                 .border_1()
                 .border_color(rgb(BORDER))
-                .child(div().px_2().py_1().text_xs().text_color(rgb(MUTED)).child(
-                    if examples.name.trim().is_empty() {
-                        "Examples".to_string()
-                    } else {
-                        format!("Examples: {}", examples.name.trim())
-                    },
-                ))
                 .child(
                     div()
                         .flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .children(examples.header().iter().map(|h| cell(h))),
+                        .items_center()
+                        .gap_1()
+                        .child(text("Examples:").text_xs().text_color(rgb(MUTED)))
+                        .child(TextField::new(&table.name).w(px(150.)).disabled(!editable))
+                        .child(div().flex_1())
+                        .child(
+                            small(format!("examples-del-{t}").into(), "× table").on_click(
+                                cx.listener(move |v, _, _, cx| v.remove_examples_table(t, cx)),
+                            ),
+                        ),
                 );
-            for (ri, row) in rows.iter().filter(|r| r.examples == e).enumerate() {
-                let selected = self.selected_row.as_deref() == Some(row.key.as_str());
-                let status = summary
+            // Header: column names, each with its ×.
+            grid = grid.child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap_1()
+                    .child(div().w(px(16.)))
+                    .children(table.header.iter().enumerate().map(|(c, h)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().flex().justify_end().child(
+                                small(format!("column-del-{t}-{c}").into(), "×").on_click(
+                                    cx.listener(move |v, _, _, cx| {
+                                        v.remove_example_column(t, c, cx)
+                                    }),
+                                ),
+                            ))
+                            .child(TextField::new(h).w(cell_w).disabled(!editable))
+                    }))
+                    .child(small(format!("column-add-{t}").into(), "+").on_click(
+                        cx.listener(move |v, _, window, cx| v.add_example_column(t, window, cx)),
+                    )),
+            );
+            for (r, cells) in table.rows.iter().enumerate() {
+                let row = rows.iter().find(|x| x.examples == t && x.number == r + 1);
+                let key = row.map(|x| x.key.clone());
+                let selected = key.is_some() && self.selected_row == key;
+                let status = key
                     .as_ref()
-                    .and_then(|(_, s)| s.rows.iter().find(|r| r.key == row.key))
-                    .and_then(|r| r.on(self.platform()))
+                    .and_then(|key| {
+                        summary
+                            .as_ref()?
+                            .1
+                            .rows
+                            .iter()
+                            .find(|x| x.key == *key)?
+                            .on(self.platform())
+                    })
                     .map(|p| {
                         if p.changed {
                             ("↻", WARN)
@@ -761,32 +1108,63 @@ impl Inspector {
                             super::features_panel::status_mark(p.status)
                         }
                     })
-                    .unwrap_or(("·", MUTED));
-                let pick = summary.clone().map(|(path, s)| (path, s, row.key.clone()));
-                table = table.child(
+                    .unwrap_or((if selected { "●" } else { "○" }, MUTED));
+                let pick = summary
+                    .clone()
+                    .zip(key.clone())
+                    .map(|((path, s), key)| (path, s, key));
+                grid = grid.child(
                     div()
-                        .id(SharedString::from(format!("examples-{e}-{ri}")))
                         .flex()
-                        .gap_2()
-                        .px_2()
-                        .py_1()
-                        .border_t_1()
-                        .border_color(rgb(BORDER))
-                        .cursor_pointer()
+                        .items_center()
+                        .gap_1()
+                        .rounded_sm()
                         .when(selected, |d| d.bg(rgb(SELECTED)))
-                        .hover(|s| s.bg(rgb(HOVER)))
-                        .children(row.values.iter().map(|(_, v)| cell(v)))
-                        .child(text(status.0).text_xs().text_color(rgb(status.1)))
-                        .on_click(cx.listener(move |v, _, window, cx| {
-                            if let Some((path, s, key)) = &pick {
-                                v.select_row(path, s, key, window, cx)
-                            }
-                        })),
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("example-pick-{t}-{r}")))
+                                .w(px(16.))
+                                .text_xs()
+                                .text_color(rgb(if selected { ACCENT } else { status.1 }))
+                                .cursor_pointer()
+                                .child(status.0)
+                                .on_click(cx.listener(move |v, _, window, cx| {
+                                    if let Some((path, s, key)) = &pick {
+                                        v.select_row(path, s, key, window, cx)
+                                    } else {
+                                        v.status = "Save the table first to run this row.".into();
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .children(
+                            cells
+                                .iter()
+                                .map(|c| TextField::new(c).w(cell_w).disabled(!editable)),
+                        )
+                        .child(small(format!("example-del-{t}-{r}").into(), "×").on_click(
+                            cx.listener(move |v, _, _, cx| v.remove_example_row(t, r, cx)),
+                        )),
                 );
             }
-            section = section.child(table);
+            grid = grid.child(
+                small(format!("example-add-{t}").into(), "+ Add row").on_click(
+                    cx.listener(move |v, _, window, cx| v.add_example_row(t, window, cx)),
+                ),
+            );
+            section = section.child(
+                div()
+                    .id(SharedString::from(format!("examples-scroll-{t}")))
+                    .overflow_x_scroll()
+                    .child(grid),
+            );
         }
-        Some(section)
+        Some(
+            section.child(
+                small("examples-add".into(), "+ Add Examples table")
+                    .on_click(cx.listener(|v, _, window, cx| v.add_examples_table(window, cx))),
+            ),
+        )
     }
 
     fn scenario_text_body(&self, editable: bool, cx: &mut Context<Self>) -> Div {
