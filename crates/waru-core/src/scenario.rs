@@ -1072,7 +1072,112 @@ pub(crate) fn scenario_node(
 pub struct FeatureProblem {
     /// 1-based line number; 0 for the whole file.
     pub line: usize,
+    /// The lint key, as in the language pack's `[lint]` (`no_steps`, …).
+    pub key: &'static str,
     pub message: String,
+}
+impl FeatureProblem {
+    /// A warning does not stop a run: the scenario still runs as written
+    /// (a draft without steps, a column no step uses, an empty table, or the
+    /// second scenario of a recording).
+    pub fn is_warning(&self) -> bool {
+        matches!(
+            self.key,
+            "no_steps" | "column_not_used" | "examples_without_rows" | "only_first_scenario"
+        )
+    }
+}
+
+/// The lint behind [`Scenario::check_feature`] (`every` false: only the
+/// first scenario runs) and [`Scenario::check_project_feature`] (`every`).
+fn lint(text: &str, every: bool) -> Vec<FeatureProblem> {
+    let lang = Lang::detect(text);
+    let parsed = gherkin::parse(text);
+    let mut problems: Vec<(usize, &'static str)> = Vec::new();
+    let feature = parsed.document.feature.as_ref();
+    for error in &parsed.errors {
+        let key = match error.kind {
+            ErrorKind::TextBeforeFeature => "text_before_feature",
+            ErrorKind::NotAStep | ErrorKind::LooksLikeStep => "not_a_step",
+            ErrorKind::SecondFeature => "second_feature",
+            ErrorKind::BackgroundAfterScenario => "background_after_scenario",
+            ErrorKind::ExamplesOutsideScenario => "examples_outside_scenario",
+            ErrorKind::UnclosedDocString => "doc_string_unclosed",
+            ErrorKind::RaggedTable => "ragged_table",
+        };
+        problems.push((error.line, key));
+    }
+    let mut whole = Vec::new();
+    if let Some(feature) = feature {
+        if let Some(background) = &feature.background {
+            for step in background
+                .steps
+                .iter()
+                .filter(|s| s.keyword != StepKeyword::Missing)
+            {
+                if let Some(key) = background_problem(&step.text, step.argument.is_some()) {
+                    problems.push((step.line.0, key));
+                }
+            }
+        }
+        let mut scenarios = feature.all_scenarios().peekable();
+        if scenarios.peek().is_none() {
+            whole.push("no_scenario_line");
+        }
+        while let Some((_, first)) = scenarios.next() {
+            {
+                let extra = ScenarioExtra::of(first);
+                problems.extend(examples_problems(first, &extra));
+                let mut steps = 0;
+                for step in first
+                    .steps
+                    .iter()
+                    .filter(|s| s.keyword != StepKeyword::Missing)
+                {
+                    steps += 1;
+                    if step.argument.is_some() {
+                        problems.push((step.line.0, "argument_not_run"));
+                    } else if let Some(
+                        key @ ("placeholder_without_column" | "outline_without_examples"),
+                    ) = outline_problem(&extra, &step.text)
+                    {
+                        // Rows that make an unknown step are marked on the row.
+                        if key == "placeholder_without_column" {
+                            problems.push((step.line.0, key));
+                        }
+                    } else if extra.uses_example_value(&step.text) {
+                    } else if let Step::Unsupported { .. } = Step::parse(&step.text) {
+                        problems.push((step.line.0, "sentence_not_recognised"));
+                    }
+                }
+                if steps == 0 {
+                    if every {
+                        problems.push((first.line.0, "no_steps"));
+                    } else {
+                        whole.push("no_steps");
+                    }
+                }
+            }
+            if !every {
+                if let Some((_, second)) = scenarios.next() {
+                    problems.push((second.line.0, "only_first_scenario"));
+                }
+                break;
+            }
+        }
+    } else {
+        whole.push("no_scenario_line");
+    }
+    problems.sort_by_key(|(line, _)| *line);
+    problems
+        .into_iter()
+        .chain(whole.into_iter().map(|key| (0, key)))
+        .map(|(line, key)| FeatureProblem {
+            line,
+            key,
+            message: lang.msg(key).into(),
+        })
+        .collect()
 }
 
 impl Scenario {
@@ -1363,85 +1468,15 @@ impl Scenario {
         scenario
     }
     /// Problems in an edited `.feature`, per line (1-based; 0 = whole file), that
-    /// would make a replay skip or fail a step. Uses the same rules as `parse_feature`.
+    /// would make a replay skip or fail a step. Uses the same rules as `parse_feature`:
+    /// only the first scenario runs (a recording's file).
     pub fn check_feature(text: &str) -> Vec<FeatureProblem> {
-        let lang = Lang::detect(text);
-        let parsed = gherkin::parse(text);
-        let mut problems: Vec<(usize, &'static str)> = Vec::new();
-        let feature = parsed.document.feature.as_ref();
-        for error in &parsed.errors {
-            let key = match error.kind {
-                ErrorKind::TextBeforeFeature => "text_before_feature",
-                ErrorKind::NotAStep | ErrorKind::LooksLikeStep => "not_a_step",
-                ErrorKind::SecondFeature => "second_feature",
-                ErrorKind::BackgroundAfterScenario => "background_after_scenario",
-                ErrorKind::ExamplesOutsideScenario => "examples_outside_scenario",
-                ErrorKind::UnclosedDocString => "doc_string_unclosed",
-                ErrorKind::RaggedTable => "ragged_table",
-            };
-            problems.push((error.line, key));
-        }
-        let mut whole = Vec::new();
-        if let Some(feature) = feature {
-            if let Some(background) = &feature.background {
-                for step in background
-                    .steps
-                    .iter()
-                    .filter(|s| s.keyword != StepKeyword::Missing)
-                {
-                    if let Some(key) = background_problem(&step.text, step.argument.is_some()) {
-                        problems.push((step.line.0, key));
-                    }
-                }
-            }
-            let mut scenarios = feature.all_scenarios();
-            match scenarios.next() {
-                None => whole.push("no_scenario_line"),
-                Some((_, first)) => {
-                    let extra = ScenarioExtra::of(first);
-                    problems.extend(examples_problems(first, &extra));
-                    let mut steps = 0;
-                    for step in first
-                        .steps
-                        .iter()
-                        .filter(|s| s.keyword != StepKeyword::Missing)
-                    {
-                        steps += 1;
-                        if step.argument.is_some() {
-                            problems.push((step.line.0, "argument_not_run"));
-                        } else if let Some(
-                            key @ ("placeholder_without_column" | "outline_without_examples"),
-                        ) = outline_problem(&extra, &step.text)
-                        {
-                            // Rows that make an unknown step are marked on the row.
-                            if key == "placeholder_without_column" {
-                                problems.push((step.line.0, key));
-                            }
-                        } else if extra.uses_example_value(&step.text) {
-                        } else if let Step::Unsupported { .. } = Step::parse(&step.text) {
-                            problems.push((step.line.0, "sentence_not_recognised"));
-                        }
-                    }
-                    if let Some((_, second)) = scenarios.next() {
-                        problems.push((second.line.0, "only_first_scenario"));
-                    }
-                    if steps == 0 {
-                        whole.push("no_steps");
-                    }
-                }
-            }
-        } else {
-            whole.push("no_scenario_line");
-        }
-        problems.sort_by_key(|(line, _)| *line);
-        problems
-            .into_iter()
-            .chain(whole.into_iter().map(|key| (0, key)))
-            .map(|(line, key)| FeatureProblem {
-                line,
-                message: lang.msg(key).into(),
-            })
-            .collect()
+        lint(text, false)
+    }
+    /// Problems in a project's `features/<slug>.feature`, where every scenario
+    /// runs: each one is checked, and one without steps (a draft) is a warning.
+    pub fn check_project_feature(text: &str) -> Vec<FeatureProblem> {
+        lint(text, true)
     }
     pub fn json(&self) -> String {
         serde_json::to_string_pretty(self).expect("serializable scenario")

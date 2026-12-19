@@ -1,6 +1,6 @@
 # Rencana: pisahin CLI dan desktop
 
-Status: fase 1 selesai · 2026-12-19
+Status: fase 1 dan 2 selesai · 2026-12-19
 
 ## Kondisi sekarang
 
@@ -110,6 +110,16 @@ Selesai kalau:
 - Aplikasi desktop dan smoke test tetap jalan.
 
 ### Fase 2: siap buat CI
+
+**Status: selesai** (branch `feat/cli-ci`). Catatan:
+- Lint lama (`check_feature`) dibuat buat satu rekaman: cuma scenario pertama yang dicek. `waru check` pakai `Scenario::check_project_feature`, yang ngecek semua scenario. Di situ scenario tanpa step jadi warning, bukan error. `FeatureProblem` sekarang punya `key` dan `is_warning()`.
+- `waru run` berhenti dengan exit 1 sebelum nyentuh device kalau check nemu error di feature yang dijalankan.
+- `--row` wajib pakai `--scenario`. Baris bisa dipilih lewat nomor urutnya di antara semua baris outline (bukan per tabel), heading-nya, atau key-nya.
+- `--boot`: kalau target-nya udah nyala, dipakai apa adanya dan nggak dimatiin di akhir. Kalau ada beberapa simulator dengan nama sama, yang lagi nyala dipilih duluan, terus runtime paling baru.
+- Install `.apk` baru dibikin (`AdbInspector::install_apk`, `adb install -r`) dan dipakai juga waktu file di-drop ke desktop.
+- `.gitignore` ditulis waktu bikin project dan waktu buka project (`Workspace::activate`). Kalau udah ada, file-nya nggak diubah.
+- Sekalian dibenerin: nama runtime simulator dulu kebaca `iOS 17 5`, sekarang `iOS 17.5` (kelihatan juga di pemilih simulator desktop). Terus, CLI sekarang berhenti diam-diam kalau pipe-nya ditutup (`waru … | head`), nggak panic lagi.
+- Belum dites di device: install `.apk` dan `--boot` AVD Android, karena di mesin ini nggak ada emulator yang nyala buat dites. Jalur iOS (boot simulator yang mati, install `.app`, pakai simulator yang udah nyala) udah dites di simulator.
 
 - `waru check`: jalanin `Scenario::check_feature` ke semua feature. Error dan warning dicetak dengan `file:baris`, dan exit 1 kalau ada error. `waru run` juga jalanin check dulu dan berhenti kalau ada error.
 - `--scenario <judul|id>` dan `--row <nomor|kunci>`: filter tambahan di `RunFilter`.

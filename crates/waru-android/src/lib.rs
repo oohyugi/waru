@@ -226,6 +226,40 @@ impl AdbInspector {
             start_deadline,
         )
     }
+    /// Installs (or reinstalls, keeping its data) an `.apk` on `serial`.
+    pub fn install_apk(
+        &self,
+        serial: &str,
+        apk: &std::path::Path,
+        cancel: &Cancellation,
+    ) -> Result<()> {
+        if !apk.is_file()
+            || apk
+                .extension()
+                .is_none_or(|e| !e.eq_ignore_ascii_case("apk"))
+        {
+            return Err(InspectError::new(
+                "install",
+                format!("{} is not an .apk file", apk.display()),
+            ));
+        }
+        let out = self.device_command(
+            serial,
+            &["install", "-r", &apk.to_string_lossy()],
+            cancel,
+            Instant::now() + Duration::from_secs(300),
+            64 * 1024,
+        )?;
+        let text = String::from_utf8_lossy(&out);
+        if text.contains("Success") {
+            Ok(())
+        } else {
+            Err(InspectError::new(
+                "install",
+                format!("adb install {}: {}", apk.display(), text.trim()),
+            ))
+        }
+    }
     fn install_helper(&self, serial: &str, start_deadline: Instant) -> Result<()> {
         let none = Cancellation::default();
         let path = helper::device_path();

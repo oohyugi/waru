@@ -8,7 +8,9 @@ const USAGE: &str = "waru: run waru. scenarios from a terminal or CI
 usage: waru <command> [options]
 
 commands:
+  check [<project>]           check the features without a device (waru check --help)
   run [<project>] …           run a project's scenarios (waru run --help)
+  devices                     devices, AVDs and simulators --device and --boot take
   replay <recording> [serial] run the scenario of one recording folder
   rebuild <recording>         print scenario.feature rebuilt from session.json
   projects                    list the projects the desktop app knows
@@ -17,9 +19,17 @@ Exit code: 0 passed, 1 failed, 2 nothing could run.
 The desktop app is waru-desktop (waru.app).";
 
 fn main() {
+    // Stop quietly when the reader goes away (`waru run … | head`), as other
+    // command line tools do, instead of panicking on the next print.
+    // SAFETY: restores the default action before any thread starts.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let code = match args.first().map(String::as_str) {
         Some("run") => run_cli(&args[1..]),
+        Some("check") => check_cli(&args[1..]),
+        Some("devices") => devices_cli(),
         Some("replay") => replay_cli(&args[1..]),
         Some("rebuild") => rebuild_cli(&args[1..]),
         Some("projects") => projects_cli(),
@@ -141,6 +151,7 @@ fn replay(directory: &std::path::Path, serial: Option<String>) -> waru_core::Res
 }
 const GREEN: &str = "32";
 const RED: &str = "31";
+const YELLOW: &str = "33";
 const BOLD: &str = "1";
 /// `text` in an ANSI colour when the output is a terminal and `NO_COLOR` is
 /// unset; as it is otherwise (a CI log, a file).
@@ -241,22 +252,38 @@ fn run_steps(
 }
 
 const RUN_USAGE: &str =
-    "usage: waru run [<project folder>] [--feature <slug>] [--tags <expression>]
-                [--platform android|ios] [--device <serial>] [--junit <file.xml>]
+    "usage: waru run [<project folder>] [--feature <slug>] [--scenario <title|id>] [--row <n|name>]
+                [--tags <expression>] [--platform android|ios] [--device <serial> | --boot <name>]
+                [--install <app or apk>]... [--keep-others] [--junit <file.xml>]
 
-Runs the project's scenarios (each row of an outline) on one device, saves
-each result in the project's runs/, and exits 0 when all passed, 1 when one
-failed, 2 when nothing could run.
+Checks the project, then runs its scenarios (each row of an outline) on one
+device, saves each result in the project's runs/, and exits 0 when all
+passed, 1 when one failed (or the check found errors), 2 when nothing could
+run.
 
   <project folder>  default: the active project
   --feature         one feature, by file name without .feature (login-user)
+  --scenario        one scenario, by title (an outline's as written, with
+                    <column>) or by id (b11d3935)
+  --row             one row of an outline: its number among the outline's
+                    rows (2), its heading (\"General #2\") or its key
   --tags            e.g. \"@smoke and not @wip\"; tags above Feature, Rule
                     and Examples count for the scenarios below them
   --platform        pick a ready device of this platform
   --device          an adb serial or ios:<UDID>; default: the first ready one
-  --junit           also write a JUnit XML report, for CI
+  --boot            start this AVD or simulator (by name, as `waru devices`
+                    lists it) and stop it again at the end if waru started it
+  --install         install an iOS Simulator .app or an Android .apk first;
+                    may be given more than once
+  --keep-others     leave other emulators and simulators running (by default
+                    they are shut down first, as in the app)
+  --junit           also write a JUnit XML report, for CI";
 
-Other booted emulators and simulators are shut down first, as in the app.";
+const CHECK_USAGE: &str = "usage: waru check [<project folder>] [--feature <slug>]
+
+Checks every feature of the project without a device: sentences the runner
+does not know, Examples tables, files that do not parse. Prints
+file:line: error|warning: message, and exits 1 when there is an error.";
 
 /// `waru run …`; returns the exit code.
 fn run_cli(args: &[String]) -> i32 {
@@ -269,15 +296,324 @@ fn run_cli(args: &[String]) -> i32 {
         }
     }
 }
+
+/// The project in `root`, or the desktop app's active one; a folder that is
+/// not a project says so.
+fn open_project(root: Option<std::path::PathBuf>) -> Result<waru_core::project::Project, String> {
+    use waru_core::project::Project;
+    match root {
+        Some(root) => {
+            if !root.join("waru.project.json").is_file() {
+                return Err(format!(
+                    "{} is not a waru. project folder (it has no waru.project.json). `waru projects` lists the projects the desktop app knows.",
+                    root.display()
+                ));
+            }
+            Project::open(&root).map_err(|e| e.to_string())
+        }
+        None => waru_core::project::Workspace::open_default()
+            .map_err(|e| e.to_string())?
+            .active
+            .ok_or_else(|| "No active project: pass the project folder".to_string()),
+    }
+}
+
+/// `--feature` names a feature of the project, or says which there are.
+fn check_feature_name(
+    features: &[waru_core::feature::FeatureSummary],
+    slug: Option<&str>,
+) -> Result<(), String> {
+    let Some(slug) = slug else { return Ok(()) };
+    if features.iter().any(|f| f.slug == slug) {
+        return Ok(());
+    }
+    let names: Vec<&str> = features.iter().map(|f| f.slug.as_str()).collect();
+    Err(if names.is_empty() {
+        format!("There is no feature {slug}: this project has no features yet")
+    } else {
+        format!(
+            "There is no feature {slug} (features/{slug}.feature); this project has: {}",
+            names.join(", ")
+        )
+    })
+}
+
+/// Lint findings for `waru check` and before `waru run`.
+struct Findings {
+    lines: Vec<String>,
+    errors: usize,
+    warnings: usize,
+    features: usize,
+}
+fn check_project(project: &waru_core::project::Project, feature: Option<&str>) -> Findings {
+    use waru_core::scenario::Scenario;
+    let mut found = Findings {
+        lines: vec![],
+        errors: 0,
+        warnings: 0,
+        features: 0,
+    };
+    let rel = |path: &std::path::Path| {
+        path.strip_prefix(&project.root)
+            .unwrap_or(path)
+            .display()
+            .to_string()
+    };
+    for f in project.features() {
+        if feature.is_some_and(|slug| slug != f.slug) {
+            continue;
+        }
+        found.features += 1;
+        let file = rel(&f.path);
+        if let Some(error) = &f.error {
+            found.errors += 1;
+            found
+                .lines
+                .push(format!("{file}: {}: {error}", paint(RED, "error")));
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&f.path) else {
+            continue;
+        };
+        for problem in Scenario::check_project_feature(&text) {
+            let (kind, color) = if problem.is_warning() {
+                found.warnings += 1;
+                ("warning", YELLOW)
+            } else {
+                found.errors += 1;
+                ("error", RED)
+            };
+            let at = if problem.line == 0 {
+                file.clone()
+            } else {
+                format!("{file}:{}", problem.line)
+            };
+            let source = problem
+                .line
+                .checked_sub(1)
+                .and_then(|i| text.lines().nth(i))
+                .map(|l| format!("\n    {}", l.trim()))
+                .unwrap_or_default();
+            found.lines.push(format!(
+                "{at}: {}: {}{source}",
+                paint(color, kind),
+                problem.message
+            ));
+        }
+        for note in &f.notes {
+            found.warnings += 1;
+            found
+                .lines
+                .push(format!("{file}: {}: {note}", paint(YELLOW, "warning")));
+        }
+    }
+    if feature.is_none() {
+        // Run results and recordings are this computer's; in git they clash.
+        let tracked = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project.root)
+            .args(["ls-files", "--", "runs", "recordings"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| !o.stdout.is_empty())
+            .unwrap_or(false);
+        if tracked {
+            found.warnings += 1;
+            found.lines.push(format!(
+                "{}: {}: runs/ or recordings/ is committed to git; they are this computer's results (`git rm -r --cached runs recordings`, and list them in .gitignore)",
+                project.root.display(),
+                paint(YELLOW, "warning")
+            ));
+        }
+    }
+    found
+}
+fn findings_summary(found: &Findings) -> String {
+    format!(
+        "{} error{}, {} warning{} in {} feature{}",
+        if found.errors > 0 {
+            paint(RED, &found.errors.to_string())
+        } else {
+            "0".into()
+        },
+        if found.errors == 1 { "" } else { "s" },
+        found.warnings,
+        if found.warnings == 1 { "" } else { "s" },
+        found.features,
+        if found.features == 1 { "" } else { "s" },
+    )
+}
+
+/// `waru check …`; returns the exit code.
+fn check_cli(args: &[String]) -> i32 {
+    let (mut root, mut feature) = (None, None);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{CHECK_USAGE}");
+                return 0;
+            }
+            "--feature" => match rest.next() {
+                Some(v) => feature = Some(v.clone()),
+                None => {
+                    eprintln!("--feature needs a value\n\n{CHECK_USAGE}");
+                    return 2;
+                }
+            },
+            other if other.starts_with('-') => {
+                eprintln!("Unknown option {other}\n\n{CHECK_USAGE}");
+                return 2;
+            }
+            other if root.is_none() => root = Some(std::path::PathBuf::from(other)),
+            other => {
+                eprintln!("Unexpected {other}\n\n{CHECK_USAGE}");
+                return 2;
+            }
+        }
+    }
+    let project = match open_project(root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    if let Err(e) = check_feature_name(&project.features(), feature.as_deref()) {
+        eprintln!("{e}");
+        return 2;
+    }
+    let found = check_project(&project, feature.as_deref());
+    for line in &found.lines {
+        println!("{line}");
+    }
+    println!(
+        "{}{} · {}",
+        if found.lines.is_empty() { "" } else { "\n" },
+        verdict(found.errors == 0),
+        findings_summary(&found)
+    );
+    if found.errors == 0 { 0 } else { 1 }
+}
+
+/// `waru devices`: what `--device` and `--boot` can name.
+fn devices_cli() -> i32 {
+    let devices = Devices::discover();
+    let targets = devices.targets(&Cancellation::default());
+    if targets.is_empty() {
+        println!("No devices, AVDs or simulators found (Android SDK and Xcode missing?)");
+        return 0;
+    }
+    for platform in [
+        waru_core::feature::Platform::Android,
+        waru_core::feature::Platform::Ios,
+    ] {
+        let of: Vec<_> = targets.iter().filter(|t| t.platform == platform).collect();
+        if of.is_empty() {
+            continue;
+        }
+        println!("{}", paint(BOLD, platform.label()));
+        for t in of {
+            let state = if t.running {
+                paint(GREEN, "running")
+            } else {
+                "off    ".into()
+            };
+            let runtime = if t.runtime.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", t.runtime)
+            };
+            let serial = t
+                .serial
+                .as_deref()
+                .map(|s| format!("  {s}"))
+                .unwrap_or_default();
+            println!("  {state}  {:<9} {}{runtime}{serial}", t.kind, t.name);
+        }
+    }
+    println!(
+        "\n--device takes a running one's serial; --boot <name> starts an emulator or simulator by name."
+    );
+    0
+}
+
+/// Why a run found nothing: other platform, the tag filter, the row, drafts.
+fn why_nothing(
+    project: &waru_core::project::Project,
+    filter: &waru_core::feature::RunFilter,
+) -> String {
+    use waru_core::feature::{Platform, RunFilter};
+    let on = filter.platform;
+    if let Some(other) = [Platform::Android, Platform::Ios]
+        .into_iter()
+        .filter(|p| *p != on)
+        .find(|p| {
+            !project
+                .plan_run(&RunFilter {
+                    platform: *p,
+                    ..filter.clone()
+                })
+                .is_empty()
+        })
+    {
+        return format!(
+            "Nothing to run on {}: the scenarios asked for are tested on {} (see the feature's platforms). Use a {} device (--platform, --device or --boot).",
+            on.label(),
+            other.label(),
+            other.label()
+        );
+    }
+    if filter.tags.is_some() {
+        let all = project.plan_run(&RunFilter {
+            tags: None,
+            ..filter.clone()
+        });
+        if !all.is_empty() {
+            return format!(
+                "The tag filter matches none of the {} scenario run(s) on {}.",
+                all.len(),
+                on.label()
+            );
+        }
+    }
+    if let Some(row) = &filter.row {
+        let all = project.plan_run(&RunFilter {
+            row: None,
+            ..filter.clone()
+        });
+        let rows: Vec<String> = all
+            .iter()
+            .filter(|r| r.row.is_some())
+            .enumerate()
+            .map(|(i, r)| format!("{} {}", i + 1, r.title))
+            .collect();
+        return if rows.is_empty() {
+            format!("--row {row}: the scenario asked for is not an outline with rows")
+        } else {
+            format!(
+                "--row {row} matches no row; the rows are: {}",
+                rows.join("; ")
+            )
+        };
+    }
+    format!(
+        "No scenario with steps to run on {}: the scenarios asked for are drafts without steps.",
+        on.label()
+    )
+}
+
 fn run_project(args: &[String]) -> Result<bool, String> {
     use waru_core::{
         feature::{Platform, RunFilter},
-        project::Project,
         replay::{JunitCase, Outcome, Runner, junit_xml, report_json},
         tags::TagExpr,
     };
-    let (mut root, mut feature, mut tags, mut platform, mut device, mut junit) =
+    let (mut root, mut feature, mut scenario, mut row, mut tags, mut platform) =
         (None, None, None, None, None, None);
+    let (mut device, mut boot, mut junit, mut installs, mut keep_others) =
+        (None, None, None, Vec::new(), false);
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         let mut value = |name: &str| {
@@ -291,6 +627,8 @@ fn run_project(args: &[String]) -> Result<bool, String> {
                 std::process::exit(0);
             }
             "--feature" => feature = Some(value("--feature")?),
+            "--scenario" => scenario = Some(value("--scenario")?),
+            "--row" => row = Some(value("--row")?),
             "--tags" => {
                 let text = value("--tags")?;
                 tags = Some(TagExpr::parse(&text).map_err(|e| format!("--tags: {}", e.message))?);
@@ -303,6 +641,9 @@ fn run_project(args: &[String]) -> Result<bool, String> {
                 })
             }
             "--device" => device = Some(value("--device")?),
+            "--boot" => boot = Some(value("--boot")?),
+            "--install" => installs.push(std::path::PathBuf::from(value("--install")?)),
+            "--keep-others" => keep_others = true,
             "--junit" => junit = Some(std::path::PathBuf::from(value("--junit")?)),
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option {other}\n\n{RUN_USAGE}"));
@@ -311,25 +652,96 @@ fn run_project(args: &[String]) -> Result<bool, String> {
             other => return Err(format!("Unexpected {other}\n\n{RUN_USAGE}")),
         }
     }
-    let project = match root {
-        Some(root) => Project::open(&root).map_err(|e| e.to_string())?,
-        None => waru_core::project::Workspace::open_default()
-            .map_err(|e| e.to_string())?
-            .active
-            .ok_or("No active project: pass the project folder")?,
-    };
+    if device.is_some() && boot.is_some() {
+        return Err("Pass --device or --boot, not both".into());
+    }
+    if row.is_some() && scenario.is_none() {
+        return Err("--row picks a row of one outline: pass --scenario too".into());
+    }
+    for path in &installs {
+        if !path.exists() {
+            return Err(format!("--install: {} does not exist", path.display()));
+        }
+    }
+    let project = open_project(root)?;
+    let features = project.features();
+    check_feature_name(&features, feature.as_deref())?;
+    if let Some(wanted) = &scenario {
+        let probe = RunFilter {
+            scenario: Some(wanted.clone()),
+            ..RunFilter::on(Platform::Android)
+        };
+        let in_scope: Vec<&waru_core::feature::FeatureSummary> = features
+            .iter()
+            .filter(|f| feature.as_ref().is_none_or(|slug| *slug == f.slug))
+            .collect();
+        let known = in_scope.iter().any(|f| {
+            waru_core::feature::FeatureFile::load(&f.path)
+                .is_ok_and(|file| file.doc.scenarios.iter().any(|s| probe.picks_scenario(s)))
+        });
+        if !known {
+            let titles: Vec<String> = in_scope
+                .iter()
+                .flat_map(|f| f.scenarios.iter().map(|s| format!("“{}”", s.title)))
+                .collect();
+            return Err(format!(
+                "There is no scenario “{wanted}”{}; the scenarios are: {}",
+                feature
+                    .as_ref()
+                    .map(|f| format!(" in feature {f}"))
+                    .unwrap_or_default(),
+                if titles.is_empty() {
+                    "none yet".into()
+                } else {
+                    titles.join(", ")
+                }
+            ));
+        }
+    }
+    // A sentence the runner does not know fails the run anyway: say so before
+    // a device is touched.
+    let found = check_project(&project, feature.as_deref());
+    if found.errors > 0 {
+        for line in &found.lines {
+            println!("{line}");
+        }
+        println!(
+            "\n{} · the check found {}; fix them (waru check lists them) before running",
+            verdict(false),
+            findings_summary(&found)
+        );
+        return Ok(false);
+    }
     let devices = Devices::discover();
     let cancel = Cancellation::default();
-    let serial = match device {
-        Some(serial) => serial,
-        None => devices
+    // Kept until the end: dropping it stops a target that --boot started.
+    let mut booted = None;
+    let serial = match (device, &boot) {
+        (Some(serial), _) => serial,
+        (None, Some(name)) => {
+            println!("Booting {name}…");
+            let b = devices
+                .boot(name, keep_others, &cancel)
+                .map_err(|e| e.message)?;
+            println!(
+                "{} {} ({}){}",
+                paint(GREEN, "✓"),
+                b.name,
+                b.serial,
+                if b.started { "" } else { " was already running" }
+            );
+            let serial = b.serial.clone();
+            booted = Some(b);
+            serial
+        }
+        (None, None) => devices
             .list_devices(&cancel)
             .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|d| d.state == waru_core::ConnectionState::Ready)
             .map(|d| d.serial)
             .find(|s| platform.is_none_or(|p| Devices::platform(s) == p))
-            .ok_or("No ready device (of that platform): start an emulator or simulator")?,
+            .ok_or("No ready device (of that platform): start an emulator or simulator, or pass --boot <name> (waru devices lists them)")?,
     };
     let on = Devices::platform(&serial);
     if platform.is_some_and(|p| p != on) {
@@ -338,23 +750,28 @@ fn run_project(args: &[String]) -> Result<bool, String> {
             platform.unwrap().label()
         ));
     }
-    let planned = project.plan_run(&RunFilter {
+    let filter = RunFilter {
         platform: on,
         feature: feature.clone(),
+        scenario,
+        row,
         tags,
-    });
+    };
+    let planned = project.plan_run(&filter);
     if planned.is_empty() {
-        return Err(format!(
-            "No scenario with steps matches on {}{}",
-            on.label(),
-            feature
-                .map(|f| format!(" in feature {f}"))
-                .unwrap_or_default()
-        ));
+        return Err(why_nothing(&project, &filter));
     }
-    devices
-        .stop_other_targets(Some(&serial), &cancel)
-        .map_err(|e| e.to_string())?;
+    if booted.is_none() && !keep_others {
+        devices
+            .stop_other_targets(Some(&serial), &cancel)
+            .map_err(|e| e.to_string())?;
+    }
+    for path in &installs {
+        let installed = devices
+            .install(&serial, path, &cancel)
+            .map_err(|e| e.message)?;
+        println!("{} installed {installed}", paint(GREEN, "✓"));
+    }
     let driver = devices.app_driver(&serial);
     println!(
         "{} · {} scenario run(s) on {serial} ({})",
@@ -413,6 +830,12 @@ fn run_project(args: &[String]) -> Result<bool, String> {
         std::fs::write(&path, junit_xml(&cases))
             .map_err(|e| format!("JUnit report not written to {}: {e}", path.display()))?;
         println!("JUnit report: {}", path.display());
+    }
+    if let Some(b) = booted.take()
+        && b.started
+    {
+        println!("Stopping {} (started for this run)", b.name);
+        drop(b);
     }
     Ok(failed.is_empty())
 }
