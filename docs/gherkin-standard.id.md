@@ -13,6 +13,8 @@ Judul, acceptance criteria, dan kalimat yang tidak dikenali tidak diterjemahkan;
 | `Feature` | `Fitur` |
 | `Background` | `Latar` (juga `Dasar`) |
 | `Scenario` | `Skenario` |
+| `Scenario Outline` | `Skenario Konsep` |
+| `Examples` | `Contoh` |
 | `Given` | `Diasumsikan` (juga `Dengan`) |
 | `When` | `Ketika` |
 | `Then` | `Maka` |
@@ -55,5 +57,9 @@ Arah: `up` = `atas`, `down` = `bawah`, `left` = `kiri`, `right` = `kanan`.
 ## Latar
 
 `Latar:` berisi langkah dan aturan popup yang dipakai semua skenario di satu fitur. Langkahnya dijalankan sebelum langkah milik tiap skenario, sedangkan aturan popup (`setiap kali muncul …`) menutup popup kapan pun muncul. Hasil yang diharapkan (`Maka`) sebaiknya ada di skenario. Di tab Scenario, baris **BACKGROUND** berlaku untuk semua skenario di fitur itu, dan tombol **↥ Background** memindahkan langkah ke sana.
+
+## Skenario Konsep
+
+`Skenario Konsep:` dijalankan sekali untuk setiap baris tabel `Contoh:`, dengan tiap `<kolom>` diganti nilai baris itu. Tiap baris punya hasil run sendiri, dan konsepnya dianggap lulus kalau semua barisnya lulus. `<INPUT_1>` tetap dibaca sebagai rahasia, bukan nilai contoh. Di Features panel, baris-baris contoh tampil di bawah skenarionya: **Run all rows** menjalankan semuanya, sedangkan klik satu baris lalu **Run row** menjalankan baris itu saja.
 
 Penjelasan setiap langkah, cara waru. merapikan rekaman, popup, dan label multi-baris ada di [standar lengkap](gherkin-standard.md).

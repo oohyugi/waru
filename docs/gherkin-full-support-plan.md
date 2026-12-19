@@ -105,6 +105,14 @@ pub struct ExamplesNode { tags, name, description, header: Vec<String>, rows: Ve
 
 ### Fase 2: `Example:`, `Scenario Outline` + `Examples`
 
+**Status: 2a selesai** (branch `feat/gherkin-outline`); 2b (editor grid tabel, rename kolom, highlight `<x>`, "Jadikan Outline") belum. Catatan implementasi 2a:
+- Format hasil run: folder per baris, `runs/<id>/<platform>/<kunci baris>/<ms>.json`. Kunci = hash nama kolom + nilai (12 hex, `-2` dst. untuk baris kembar). Scenario biasa tetap di `runs/<id>/<platform>/<ms>.json`.
+- `FeatureFile::runnable` mengembalikan `None` untuk Outline; yang dipakai `runnable_row(id, key)` / `runnables(id)`. Placeholder diganti sekali jalan (nilai yang berisi `<lain>` nggak diganti lagi), termasuk di judul dan argumen step.
+- `ScenarioSummary` dapat `outline` dan `rows: Vec<RowSummary>`. Status Outline per platform: gagal kalau ada baris gagal, lulus kalau semua baris lulus, selain itu siap.
+- Lint: `outline_without_examples`, `placeholder_without_column`, `column_not_used`, `column_named_input`, `examples_without_rows`, `example_row_not_recognised` (ditandai di baris Examples-nya). Recording (`scenario.feature`) tetap satu scenario, jadi step bernilai contoh di sana masih menghentikan run.
+- Desktop: baris contoh tampil di bawah Outline di Features panel. "Run all rows" menjalankan semua baris, klik baris lalu "Run row" menjalankan satu baris. Tabel EXAMPLES read-only di tab Scenario (klik baris untuk memilih). "Run all" feature ikut meng-expand Outline. Hasil step di editor dicocokkan setelah `<kolom>` diganti nilai baris yang di-run.
+- Tag di atas `Examples` belum diwariskan (fase 3).
+
 - `Example:` cukup ditambah sebagai keyword (fase 0).
 - Expansion: untuk tiap baris Examples, `<kolom>` di teks step dan di argumen step diganti nilai baris itu. Hasilnya satu `Scenario` runnable per baris. Judulnya `<judul> — <Examples name> #<n>`, dan `<kolom>` di judul juga ikut diganti.
 - **Bentrok dengan secret `<INPUT_1>`:** yang diganti hanya nama yang ada di header Examples (sama seperti Cucumber). `<INPUT_N>` tetap literal dan dibaca dari env. Kalau ada kolom bernama `INPUT_N`, lint kasih peringatan.

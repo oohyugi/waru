@@ -457,21 +457,158 @@ impl ScenarioExtra {
     /// `<INPUT_1>` and other names without a column stay literal, except in an
     /// outline without examples, where any `<name>` counts.
     pub fn uses_example_value(&self, sentence: &str) -> bool {
-        static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([^<>]+)>").unwrap());
         if !self.is_outline() {
             return false;
         }
-        PLACEHOLDER.captures_iter(sentence).any(|c| {
-            let name = &c[1];
+        placeholders(sentence).any(|name| {
             if self.examples.is_empty() {
-                !(name.starts_with("INPUT_") && name[6..].chars().all(|c| c.is_ascii_digit()))
+                !is_secret(name)
             } else {
-                self.examples
-                    .iter()
-                    .any(|e| e.header().iter().any(|h| h == name))
+                self.is_column(name)
             }
         })
     }
+    /// Whether some `Examples` table has a column `name`.
+    pub fn is_column(&self, name: &str) -> bool {
+        self.examples
+            .iter()
+            .any(|e| e.header().iter().any(|h| h == name))
+    }
+    /// One entry per example row of the outline, in file order; empty for a
+    /// plain scenario. Rows with a cell count other than their header's are
+    /// left out (the lint reports them).
+    pub fn rows(&self) -> Vec<ExampleRow> {
+        let mut rows: Vec<ExampleRow> = vec![];
+        if !self.is_outline() {
+            return rows;
+        }
+        for (e, examples) in self.examples.iter().enumerate() {
+            let header = examples.header();
+            for (n, row) in examples.table.iter().skip(1).enumerate() {
+                if row.cells.len() != header.len() {
+                    continue;
+                }
+                let values: Vec<(String, String)> = header
+                    .iter()
+                    .cloned()
+                    .zip(row.cells.iter().cloned())
+                    .collect();
+                let mut key = row_key(&values);
+                let base = key.clone();
+                let mut copy = 1;
+                while rows.iter().any(|r| r.key == key) {
+                    copy += 1;
+                    key = format!("{base}-{copy}");
+                }
+                rows.push(ExampleRow {
+                    key,
+                    examples: e,
+                    number: n + 1,
+                    name: examples.name.trim().to_string(),
+                    values,
+                    line: row.line.0,
+                });
+            }
+        }
+        rows
+    }
+}
+/// One row of an outline's `Examples`: the values its steps are run with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExampleRow {
+    /// Stable id: a hash of the row's column names and values, so reordering
+    /// rows keeps their run history. Runs are stored under it.
+    pub key: String,
+    /// Which `Examples` table of the outline, by index.
+    pub examples: usize,
+    /// 1-based row number within its table.
+    pub number: usize,
+    /// The table's name (`Examples: Wrong password`), may be empty.
+    pub name: String,
+    /// Column name → value, in column order.
+    pub values: Vec<(String, String)>,
+    /// Line in the file (1-based; 0 when not read from a file).
+    pub line: usize,
+}
+impl ExampleRow {
+    /// `Login — Wrong password #2`, with example values put into `title`.
+    pub fn title(&self, title: &str) -> String {
+        let title = substitute(title.trim(), &self.values);
+        if self.name.is_empty() {
+            format!("{title} #{}", self.number)
+        } else {
+            format!("{title} — {}", self.heading())
+        }
+    }
+    /// `Wrong password #2`, or `#2` for a table without a name.
+    pub fn heading(&self) -> String {
+        if self.name.is_empty() {
+            format!("#{}", self.number)
+        } else {
+            format!("{} #{}", substitute(&self.name, &self.values), self.number)
+        }
+    }
+    /// `email=a@b.c, password=secret`, for lists.
+    pub fn label(&self) -> String {
+        self.values
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+/// The names in `<name>` placeholders of `text`, in order.
+pub fn placeholders(text: &str) -> impl Iterator<Item = &str> {
+    static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([^<>]+)>").unwrap());
+    PLACEHOLDER
+        .captures_iter(text)
+        .map(|c| c.get(1).map_or("", |m| m.as_str()))
+}
+/// `<INPUT_1>` and the like: secrets read from the environment at run time,
+/// never example values.
+pub fn is_secret(name: &str) -> bool {
+    name.strip_prefix("INPUT_")
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+/// `text` with each `<column>` of `values` replaced by its value; other
+/// placeholders stay as written.
+pub fn substitute(text: &str, values: &[(String, String)]) -> String {
+    // One pass: a value holding `<other>` is not replaced again.
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('<') {
+        let Some(len) = rest[start + 1..].find(['<', '>']) else {
+            break;
+        };
+        let end = start + 1 + len;
+        let name = &rest[start + 1..end];
+        let value = (rest.as_bytes()[end] == b'>')
+            .then(|| values.iter().find(|(n, _)| n == name))
+            .flatten();
+        match value {
+            Some((_, value)) => {
+                out.push_str(&rest[..start]);
+                out.push_str(value);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[..end]);
+                rest = &rest[end..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+fn row_key(values: &[(String, String)]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for (name, value) in values {
+        for byte in name.bytes().chain([0]).chain(value.bytes()).chain([0]) {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    format!("{:012x}", hash >> 16)
 }
 /// How a draft row reads for the runner.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -583,8 +720,10 @@ impl FeatureDraft {
                     "empty_step"
                 } else if self.extra.argument(i).is_some() {
                     "argument_not_run"
+                } else if let Some(key) = outline_problem(&self.extra, s) {
+                    key
                 } else if self.extra.uses_example_value(s) {
-                    "outline_not_run"
+                    return RowCheck::Ok { keyword };
                 } else if let Step::Unsupported { .. } = Step::parse(s) {
                     "sentence_not_recognised"
                 } else {
@@ -647,6 +786,99 @@ impl ScenarioExtra {
             examples: scenario.examples.clone(),
         }
     }
+}
+/// What stops an outline step from running: a `<name>` with no column, no
+/// example rows at all, or a row whose values do not make a known step.
+/// `None` for a step without example values, or a plain scenario.
+fn outline_problem(extra: &ScenarioExtra, step: &str) -> Option<&'static str> {
+    if !extra.is_outline() {
+        return None;
+    }
+    let names: Vec<&str> = placeholders(step).filter(|n| !is_secret(n)).collect();
+    if names.is_empty() {
+        return None;
+    }
+    if extra.examples.is_empty() {
+        return Some("outline_without_examples");
+    }
+    if names.iter().any(|n| !extra.is_column(n)) {
+        return Some("placeholder_without_column");
+    }
+    extra
+        .rows()
+        .iter()
+        .any(|row| {
+            matches!(
+                Step::parse(&substitute(step, &row.values)),
+                Step::Unsupported { .. }
+            )
+        })
+        .then_some("example_row_not_recognised")
+}
+/// Lint of an outline's `Examples`: per line, columns named like a secret,
+/// columns no step uses, and rows that make an unknown step.
+fn examples_problems(
+    scenario: &gherkin::Scenario,
+    extra: &ScenarioExtra,
+) -> Vec<(usize, &'static str)> {
+    let mut problems = vec![];
+    if !extra.is_outline() {
+        return problems;
+    }
+    if extra.examples.is_empty() {
+        problems.push((scenario.line.0, "outline_without_examples"));
+        return problems;
+    }
+    let used: Vec<String> = scenario
+        .steps
+        .iter()
+        .flat_map(|s| {
+            let argument = match &s.argument {
+                Some(StepArgument::DocString { content, .. }) => content.clone(),
+                Some(StepArgument::DataTable(rows)) => rows
+                    .iter()
+                    .flat_map(|r| r.cells.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                None => String::new(),
+            };
+            placeholders(&s.text)
+                .chain(placeholders(&argument))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .chain(placeholders(&scenario.name).map(str::to_string))
+        .collect();
+    for examples in &extra.examples {
+        let line = examples.table.first().map_or(examples.line.0, |r| r.line.0);
+        if examples.table.len() < 2 {
+            problems.push((line, "examples_without_rows"));
+        }
+        for column in examples.header() {
+            if is_secret(column) {
+                problems.push((line, "column_named_input"));
+            } else if !used.contains(column) {
+                problems.push((line, "column_not_used"));
+            }
+        }
+    }
+    let steps: Vec<&StepNode> = scenario
+        .steps
+        .iter()
+        .filter(|s| s.keyword != StepKeyword::Missing && s.argument.is_none())
+        .collect();
+    for row in extra.rows() {
+        if steps.iter().any(|s| {
+            extra.uses_example_value(&s.text)
+                && matches!(
+                    Step::parse(&substitute(&s.text, &row.values)),
+                    Step::Unsupported { .. }
+                )
+        }) {
+            problems.push((row.line, "example_row_not_recognised"));
+        }
+    }
+    problems
 }
 /// The arguments of `steps`, by index, without trailing `None`s.
 pub(crate) fn arguments(steps: &[StepNode]) -> Vec<Option<StepArgument>> {
@@ -1145,9 +1377,7 @@ impl Scenario {
                 None => whole.push("no_scenario_line"),
                 Some((_, first)) => {
                     let extra = ScenarioExtra::of(first);
-                    if extra.is_outline() {
-                        problems.push((first.line.0, "outline_not_run"));
-                    }
+                    problems.extend(examples_problems(first, &extra));
                     let mut steps = 0;
                     for step in first
                         .steps
@@ -1157,6 +1387,14 @@ impl Scenario {
                         steps += 1;
                         if step.argument.is_some() {
                             problems.push((step.line.0, "argument_not_run"));
+                        } else if let Some(
+                            key @ ("placeholder_without_column" | "outline_without_examples"),
+                        ) = outline_problem(&extra, &step.text)
+                        {
+                            // Rows that make an unknown step are marked on the row.
+                            if key == "placeholder_without_column" {
+                                problems.push((step.line.0, key));
+                            }
                         } else if extra.uses_example_value(&step.text) {
                         } else if let Step::Unsupported { .. } = Step::parse(&step.text) {
                             problems.push((step.line.0, "sentence_not_recognised"));

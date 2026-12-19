@@ -15,8 +15,9 @@ use crate::{
     gherkin::{self, Document, StepArgument},
     project::Project,
     scenario::{
-        AppBinding, FeatureDraft, Lang, Scenario, ScenarioExtra, background_node,
-        escaped_description, non_empty, scenario_node, translate_background, translate_step,
+        AppBinding, ExampleRow, FeatureDraft, Lang, Scenario, ScenarioExtra, background_node,
+        escaped_description, non_empty, scenario_node, substitute, translate_background,
+        translate_step,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -557,10 +558,60 @@ impl FeatureFile {
             .unwrap_or_default()
     }
     /// Scenario `id` ready for the runner, with the feature's app bindings.
-    /// `None` for an unknown id or a draft (Background steps alone are not
-    /// a scenario).
+    /// `None` for an unknown id, a draft (Background steps alone are not
+    /// a scenario) or an outline, which runs row by row ([`Self::runnable_row`]).
     pub fn runnable(&self, id: &str) -> Option<Scenario> {
         let draft = self.doc.draft(id)?;
+        if draft.extra.is_outline() {
+            return None;
+        }
+        self.runnable_draft(&draft)
+    }
+    /// Example row `key` of outline `id`, as a scenario of its own: each
+    /// `<column>` in its steps, their arguments and the title holds the row's
+    /// value. `None` for an unknown id or row, or an outline without steps.
+    pub fn runnable_row(&self, id: &str, key: &str) -> Option<Scenario> {
+        let mut draft = self.doc.draft(id)?;
+        let row = draft.extra.rows().into_iter().find(|r| r.key == key)?;
+        draft.title = row.title(&draft.title);
+        draft.steps = draft
+            .steps
+            .iter()
+            .map(|s| substitute(s, &row.values))
+            .collect();
+        for argument in draft.extra.arguments.iter_mut().flatten() {
+            match argument {
+                StepArgument::DocString { content, .. } => {
+                    *content = substitute(content, &row.values)
+                }
+                StepArgument::DataTable(rows) => {
+                    for cell in rows.iter_mut().flat_map(|r| &mut r.cells) {
+                        *cell = substitute(cell, &row.values);
+                    }
+                }
+            }
+        }
+        draft.extra.kind = gherkin::ScenarioKind::Scenario;
+        draft.extra.examples.clear();
+        self.runnable_draft(&draft)
+    }
+    /// Every run of scenario `id`: one for a plain scenario (row `None`),
+    /// one per example row for an outline.
+    pub fn runnables(&self, id: &str) -> Vec<(Option<ExampleRow>, Scenario)> {
+        let Some(doc) = self.doc.get(id) else {
+            return vec![];
+        };
+        if !doc.extra.is_outline() {
+            return self.runnable(id).map(|s| (None, s)).into_iter().collect();
+        }
+        doc.extra
+            .rows()
+            .into_iter()
+            .filter_map(|row| Some((self.runnable_row(id, &row.key)?, row)))
+            .map(|(s, row)| (Some(row), s))
+            .collect()
+    }
+    fn runnable_draft(&self, draft: &FeatureDraft) -> Option<Scenario> {
         let mut scenario = Scenario::parse_feature(&draft.compose());
         if scenario.own_steps().is_empty() {
             return None;
@@ -618,12 +669,36 @@ pub struct ScenarioSummary {
     pub tags: Vec<String>,
     /// Whether the scenario has its own platform tags.
     pub tagged: bool,
-    /// One entry per platform the scenario is tested on.
+    /// One entry per platform the scenario is tested on. For an outline:
+    /// all its rows together (passed when every row passed).
     pub platforms: Vec<PlatformStatus>,
+    /// Written as a `Scenario Outline` (it runs row by row).
+    pub outline: bool,
+    /// An outline's example rows, each with its own status.
+    pub rows: Vec<RowSummary>,
+}
+/// One example row of an outline, with its status per platform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowSummary {
+    pub key: String,
+    /// `Wrong password #2` (table name and row number).
+    pub name: String,
+    /// `email=a@b.c, password=secret`.
+    pub label: String,
+    pub platforms: Vec<PlatformStatus>,
+}
+impl RowSummary {
+    pub fn on(&self, platform: Platform) -> Option<&PlatformStatus> {
+        self.platforms.iter().find(|p| p.platform == platform)
+    }
 }
 impl ScenarioSummary {
     pub fn is_draft(&self) -> bool {
         self.steps == 0
+    }
+    /// Has something to run: steps, and for an outline at least one row.
+    pub fn is_runnable(&self) -> bool {
+        !self.is_draft() && (!self.outline || !self.rows.is_empty())
     }
     pub fn on(&self, platform: Platform) -> Option<&PlatformStatus> {
         self.platforms.iter().find(|p| p.platform == platform)
@@ -748,22 +823,14 @@ impl Project {
         features
     }
     fn summarize(&self, file: &FeatureFile, s: &ScenarioDoc) -> ScenarioSummary {
-        let feature = &file.platforms;
         let steps = s.steps.iter().filter(|l| !l.trim().is_empty()).count();
-        let current = file
-            .runnable(&s.id)
-            .map(|r| (r.fingerprint(), r.legacy_fingerprint()));
-        ScenarioSummary {
-            id: s.id.clone(),
-            title: s.title.clone(),
-            steps,
-            tags: s.tags.clone(),
-            tagged: !s.platforms.is_empty(),
-            platforms: s
-                .targets(feature)
-                .into_iter()
-                .map(|platform| {
-                    let last_run = self.last_run(&s.id, platform);
+        let targets = s.targets(&file.platforms);
+        let status = |row: Option<&str>, current: Option<&Scenario>| -> Vec<PlatformStatus> {
+            let current = current.map(|r| (r.fingerprint(), r.legacy_fingerprint()));
+            targets
+                .iter()
+                .map(|&platform| {
+                    let last_run = self.last_run(&s.id, row, platform);
                     PlatformStatus {
                         platform,
                         status: match (&last_run, steps) {
@@ -784,7 +851,34 @@ impl Project {
                         last_run,
                     }
                 })
-                .collect(),
+                .collect()
+        };
+        let outline = s.extra.is_outline();
+        let (platforms, rows) = if outline {
+            let rows: Vec<RowSummary> = s
+                .extra
+                .rows()
+                .into_iter()
+                .map(|row| RowSummary {
+                    platforms: status(Some(&row.key), file.runnable_row(&s.id, &row.key).as_ref()),
+                    name: row.heading(),
+                    label: row.label(),
+                    key: row.key,
+                })
+                .collect();
+            (outline_status(&targets, steps, &rows), rows)
+        } else {
+            (status(None, file.runnable(&s.id).as_ref()), vec![])
+        };
+        ScenarioSummary {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            steps,
+            tags: s.tags.clone(),
+            tagged: !s.platforms.is_empty(),
+            platforms,
+            outline,
+            rows,
         }
     }
     /// A new feature file with no scenarios, named after its title, tested on
@@ -872,24 +966,35 @@ impl Project {
         }
         Ok(target)
     }
+    /// Where runs of scenario `id` (or of its example row `row`) on `platform`
+    /// are kept: `runs/<id>/<platform>/`, and `<row key>/` below it for a row.
+    fn run_dir(&self, id: &str, row: Option<&str>, platform: Platform) -> PathBuf {
+        let dir = self.runs_dir().join(id).join(platform.key());
+        match row {
+            Some(key) => dir.join(key),
+            None => dir,
+        }
+    }
     /// Saves a run report (see [`crate::replay::report_json`]) of scenario `id`
-    /// on `platform`, as `runs/<id>/<platform>/<started ms>.json`.
+    /// (or its example row `row`) on `platform`, as
+    /// `runs/<id>/<platform>/[<row key>/]<started ms>.json`.
     pub fn record_run(
         &self,
         id: &str,
+        row: Option<&str>,
         platform: Platform,
         started_unix_ms: u64,
         report: &str,
     ) -> Result<PathBuf> {
-        let dir = self.runs_dir().join(id).join(platform.key());
+        let dir = self.run_dir(id, row, platform);
         fs::create_dir_all(&dir).map_err(io)?;
         let path = dir.join(format!("{started_unix_ms}.json"));
         write_atomic(&path, report)?;
         Ok(path)
     }
-    /// The newest run of scenario `id` on `platform`.
-    pub fn last_run(&self, id: &str, platform: Platform) -> Option<RunSummary> {
-        let (stamp, path) = fs::read_dir(self.runs_dir().join(id).join(platform.key()))
+    /// The newest run of scenario `id` (or its example row `row`) on `platform`.
+    pub fn last_run(&self, id: &str, row: Option<&str>, platform: Platform) -> Option<RunSummary> {
+        let (stamp, path) = fs::read_dir(self.run_dir(id, row, platform))
             .ok()?
             .filter_map(|e| {
                 let path = e.ok()?.path();
@@ -919,6 +1024,35 @@ impl Project {
             path,
         })
     }
+}
+/// An outline's status on each platform from its rows: failed when a row
+/// failed, passed when every row passed, else ready; changed when a row
+/// changed. Its last run is the newest of its rows'.
+fn outline_status(targets: &[Platform], steps: usize, rows: &[RowSummary]) -> Vec<PlatformStatus> {
+    targets
+        .iter()
+        .map(|&platform| {
+            let of: Vec<&PlatformStatus> = rows.iter().filter_map(|r| r.on(platform)).collect();
+            let status = if steps == 0 {
+                ScenarioStatus::Draft
+            } else if of.iter().any(|p| p.status == ScenarioStatus::Failed) {
+                ScenarioStatus::Failed
+            } else if !of.is_empty() && of.iter().all(|p| p.status == ScenarioStatus::Passed) {
+                ScenarioStatus::Passed
+            } else {
+                ScenarioStatus::Ready
+            };
+            PlatformStatus {
+                platform,
+                status,
+                changed: of.iter().any(|p| p.changed),
+                last_run: of
+                    .iter()
+                    .filter_map(|p| p.last_run.clone())
+                    .max_by_key(|r| r.started_unix_ms),
+            }
+        })
+        .collect()
 }
 /// Tags typed by the user ("smoke, @login regresi") as Gherkin tags
 /// (`@smoke @login @regresi`): `@` added, duplicates dropped. The id tag and
@@ -1123,17 +1257,17 @@ Fitur: Login user
         };
         let a = Platform::Android;
         project
-            .record_run("aaaa1111", a, 100, &report(false))
+            .record_run("aaaa1111", None, a, 100, &report(false))
             .unwrap();
         let path = project
-            .record_run("aaaa1111", a, 900, &report(true))
+            .record_run("aaaa1111", None, a, 900, &report(true))
             .unwrap();
         assert!(path.ends_with("runs/aaaa1111/android/900.json"));
         project
-            .record_run("aaaa1111", Platform::Ios, 950, &report(false))
+            .record_run("aaaa1111", None, Platform::Ios, 950, &report(false))
             .unwrap();
         project
-            .record_run(&android_only, a, 10, &report(true))
+            .record_run(&android_only, None, a, 10, &report(true))
             .unwrap();
 
         let features = project.features();
@@ -1208,7 +1342,7 @@ Fitur: Login user
         login.doc.scenarios = FeatureDoc::parse(TWO).scenarios;
         login.save().unwrap();
         project
-            .record_run("aaaa1111", Platform::Web, 1, r#"{"passed":true}"#)
+            .record_run("aaaa1111", None, Platform::Web, 1, r#"{"passed":true}"#)
             .unwrap();
 
         let copy = project.duplicate_feature(&login.path).unwrap();
@@ -1219,7 +1353,7 @@ Fitur: Login user
         assert_ne!(copy.doc.scenarios[0].id, "aaaa1111");
         assert!(
             project
-                .last_run(&copy.doc.scenarios[0].id, Platform::Web)
+                .last_run(&copy.doc.scenarios[0].id, None, Platform::Web)
                 .is_none()
         );
 
@@ -1254,7 +1388,7 @@ Fitur: Login user
             .unwrap();
         let report = crate::replay::report_json(&scenario, "emu", 5, &[]);
         project
-            .record_run(&id, Platform::Android, 5, &report)
+            .record_run(&id, None, Platform::Android, 5, &report)
             .unwrap();
         let status = |p: &Project| p.features()[0].scenarios[0].platforms[0].clone();
         assert!(!status(&project).changed);
@@ -1288,7 +1422,7 @@ Fitur: Login user
         report["fingerprint"] = scenario.legacy_fingerprint().into();
         report["passed"] = true.into();
         project
-            .record_run("aaaa1111", Platform::Android, 5, &report.to_string())
+            .record_run("aaaa1111", None, Platform::Android, 5, &report.to_string())
             .unwrap();
         let features = project.features();
         assert!(!dir.join("login.id.feature").exists());

@@ -28,6 +28,7 @@ Older Indonesian files (`<slug>.id.feature`) are read and rewritten as English `
 | `Then` | the first expected result |
 | `And` / `But` | each following step of the same kind |
 | `Background` | steps and popup rules shared by every scenario of a feature (see [Background](#background)) |
+| `Scenario Outline`, `Examples` | one scenario run once per row of a table (see [Scenario Outline](#scenario-outline)) |
 
 ## Naming an element
 
@@ -115,6 +116,29 @@ Feature: Checkout
 - A scenario with no steps of its own stays a draft; the Background alone is not run.
 - In the Scenario tab, the **BACKGROUND** rows are shared by every scenario of the feature: editing them edits the feature. **↥ Background** on a step moves it there.
 - A recording written into a feature leaves out the steps at its start that repeat the Background's steps (opening the app, for instance).
+
+## Scenario Outline
+
+A `Scenario Outline` runs its steps once per row of its `Examples` tables, with each `<column>` replaced by that row's value:
+
+```gherkin
+  Scenario Outline: Log in as <role>
+    When the user enters "<email>" into text "Email"
+    And the user enters "<INPUT_1>" into text "Password"
+    Then text "Hello <role>" is visible
+
+    Examples: staff
+      | role  | email          |
+      | admin | admin@test.dev |
+      | guest | guest@test.dev |
+```
+
+- Each row is a run of its own, titled `<title> — <Examples name> #<n>` (here `Log in as guest — staff #2`), after the Background steps like any scenario.
+- Only names in an Examples header are replaced. `<INPUT_1>` stays a secret, read when the run starts; a column named `INPUT_1` is flagged.
+- A row's results are kept under `runs/<id>/<platform>/<row key>/`, where the key is a hash of the row's column names and values: moving a row keeps its history, while changing a value or renaming a column starts a new one.
+- The outline fails while one of its rows does, and passes once every row passed.
+- The lint flags a `<name>` without a column, a column no step uses, an outline without Examples, and a row whose values make an unknown step (on that row's line).
+- In the Features panel the rows show below the outline with their status. **Run all rows** runs every row; a click on a row (in the panel or in the Scenario tab's EXAMPLES table) picks it, and **Run row** runs only that one. Edit the table with **Edit as text**.
 
 ## Editing a scenario
 
