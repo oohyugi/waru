@@ -940,3 +940,127 @@ mod tests {
         );
     }
 }
+
+/// One scenario run, for [`junit_xml`].
+#[derive(Clone, Debug)]
+pub struct JunitCase {
+    pub feature: String,
+    pub name: String,
+    pub seconds: f64,
+    /// Why it failed (the step and its detail); `None` when it passed.
+    pub failure: Option<String>,
+    /// One line per step that ran, as `waru run` prints it.
+    pub log: Vec<String>,
+}
+/// A step's line in the log: `✓ 1. the user taps text "OK" — tapped (0.4s)`.
+pub fn step_line(r: &StepResult) -> String {
+    let mark = if r.outcome == Outcome::Passed {
+        "✓"
+    } else {
+        "✗"
+    };
+    format!(
+        "{mark} {}. {} — {} ({:.1}s)",
+        r.index,
+        r.sentence,
+        r.detail,
+        r.duration_ms as f64 / 1000.
+    )
+}
+/// A JUnit XML report, read by CI: one `<testsuite>` per feature, in the
+/// order its first case comes.
+pub fn junit_xml(cases: &[JunitCase]) -> String {
+    fn esc(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    }
+    let mut features: Vec<&str> = vec![];
+    for case in cases {
+        if !features.contains(&case.feature.as_str()) {
+            features.push(&case.feature);
+        }
+    }
+    let failures = |of: &[&JunitCase]| of.iter().filter(|c| c.failure.is_some()).count();
+    let time = |of: &[&JunitCase]| of.iter().map(|c| c.seconds).sum::<f64>();
+    let all: Vec<&JunitCase> = cases.iter().collect();
+    let mut out = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"waru\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
+        all.len(),
+        failures(&all),
+        time(&all)
+    );
+    for feature in features {
+        let of: Vec<&JunitCase> = cases.iter().filter(|c| c.feature == feature).collect();
+        out.push_str(&format!(
+            "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
+            esc(feature),
+            of.len(),
+            failures(&of),
+            time(&of)
+        ));
+        for case in of {
+            let head = format!(
+                "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\"",
+                esc(&case.feature),
+                esc(&case.name),
+                case.seconds
+            );
+            if case.failure.is_none() && case.log.is_empty() {
+                out.push_str(&format!("{head}/>\n"));
+                continue;
+            }
+            out.push_str(&format!("{head}>\n"));
+            if let Some(why) = &case.failure {
+                out.push_str(&format!("      <failure message=\"{}\"/>\n", esc(why)));
+            }
+            if !case.log.is_empty() {
+                out.push_str(&format!(
+                    "      <system-out>{}</system-out>\n",
+                    esc(&case.log.join("\n"))
+                ));
+            }
+            out.push_str("    </testcase>\n");
+        }
+        out.push_str("  </testsuite>\n");
+    }
+    out.push_str("</testsuites>\n");
+    out
+}
+
+#[cfg(test)]
+mod junit_tests {
+    use super::*;
+
+    #[test]
+    fn junit_groups_cases_by_feature() {
+        let case = |feature: &str, name: &str, failure: Option<&str>| JunitCase {
+            feature: feature.into(),
+            name: name.into(),
+            seconds: 1.5,
+            failure: failure.map(str::to_string),
+            log: vec![],
+        };
+        let xml = junit_xml(&[
+            case("Login", "Open <page> #1", None),
+            case("Cart", "Empty", Some("step 2: text \"x\" — not visible")),
+            case("Login", "Out", None),
+        ]);
+        assert!(
+            xml.contains("<testsuites name=\"waru\" tests=\"3\" failures=\"1\" time=\"4.500\">")
+        );
+        assert!(
+            xml.find("name=\"Login\" tests=\"2\"").unwrap() < xml.find("name=\"Cart\"").unwrap()
+        );
+        assert!(xml.contains("name=\"Open &lt;page&gt; #1\" time=\"1.500\"/>"));
+        assert!(xml.contains("<failure message=\"step 2: text &quot;x&quot; — not visible\"/>"));
+        let xml = junit_xml(&[JunitCase {
+            log: vec!["✓ 1. a — ok (0.1s)".into(), "✗ 2. text \"<b>\" — no".into()],
+            ..case("Cart", "Empty", Some("step 2"))
+        }]);
+        assert!(xml.contains(
+            "<failure message=\"step 2\"/>\n      <system-out>✓ 1. a — ok (0.1s)\n✗ 2. text &quot;&lt;b&gt;&quot; — no</system-out>\n    </testcase>"
+        ), "{xml}");
+    }
+}

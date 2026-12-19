@@ -36,6 +36,9 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(String::as_str) == Some("run") {
+        std::process::exit(run_cli(&args[2..]));
+    }
     if let Some(i) = args.iter().position(|a| a == "--replay") {
         let Some(dir) = args.get(i + 1) else {
             eprintln!("usage: waru --replay <recording folder> [serial]");
@@ -195,27 +198,7 @@ fn replay(directory: &std::path::Path, serial: Option<String>) -> waru_core::Res
         .unwrap_or_default()
         .as_millis() as u64;
     println!("Scenario: {} ({serial})", scenario.title);
-    let mut results = Vec::new();
-    for index in 0..scenario.steps.len() {
-        let r = runner.run_step(index);
-        let mark = if r.outcome == Outcome::Passed {
-            "✓"
-        } else {
-            "✗"
-        };
-        println!(
-            "{mark} {}. {} — {} ({:.1}s)",
-            r.index,
-            r.sentence,
-            r.detail,
-            r.duration_ms as f64 / 1000.
-        );
-        let failed = r.outcome != Outcome::Passed;
-        results.push(r);
-        if failed {
-            break;
-        }
-    }
+    let results = run_steps(&runner, "");
     let path = directory.join(format!("replay-{started}.json"));
     std::fs::write(&path, report_json(&scenario, &serial, started, &results))
         .map_err(|e| waru_core::InspectError::new("replay", e.to_string()))?;
@@ -232,6 +215,199 @@ fn replay(directory: &std::path::Path, serial: Option<String>) -> waru_core::Res
         path.display()
     );
     Ok(passed)
+}
+/// Runs the scenario's steps in order, printing each; stops at the first
+/// step that does not pass.
+fn run_steps(
+    runner: &waru_core::replay::Runner,
+    indent: &str,
+) -> Vec<waru_core::replay::StepResult> {
+    use waru_core::replay::{Outcome, step_line};
+    let mut results = Vec::new();
+    for index in 0..runner.scenario.steps.len() {
+        let r = runner.run_step(index);
+        println!("{indent}{}", step_line(&r));
+        let failed = r.outcome != Outcome::Passed;
+        results.push(r);
+        if failed {
+            break;
+        }
+    }
+    results
+}
+
+const RUN_USAGE: &str =
+    "usage: waru run [<project folder>] [--feature <slug>] [--tags <expression>]
+                [--platform android|ios] [--device <serial>] [--junit <file.xml>]
+
+Runs the project's scenarios (each row of an outline) on one device, saves
+each result in the project's runs/, and exits 0 when all passed, 1 when one
+failed, 2 when nothing could run.
+
+  <project folder>  default: the active project
+  --feature         one feature, by file name without .feature (login-user)
+  --tags            e.g. \"@smoke and not @wip\"; tags above Feature, Rule
+                    and Examples count for the scenarios below them
+  --platform        pick a ready device of this platform
+  --device          an adb serial or ios:<UDID>; default: the first ready one
+  --junit           also write a JUnit XML report, for CI
+
+Other booted emulators and simulators are shut down first, as in the app.";
+
+/// `waru run …`; returns the exit code.
+fn run_cli(args: &[String]) -> i32 {
+    match run_project(args) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(message) => {
+            eprintln!("{message}");
+            2
+        }
+    }
+}
+fn run_project(args: &[String]) -> Result<bool, String> {
+    use waru_core::{
+        feature::{Platform, RunFilter},
+        project::Project,
+        replay::{JunitCase, Outcome, Runner, junit_xml, report_json},
+        tags::TagExpr,
+    };
+    let (mut root, mut feature, mut tags, mut platform, mut device, mut junit) =
+        (None, None, None, None, None, None);
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = |name: &str| {
+            rest.next()
+                .cloned()
+                .ok_or_else(|| format!("{name} needs a value\n\n{RUN_USAGE}"))
+        };
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{RUN_USAGE}");
+                std::process::exit(0);
+            }
+            "--feature" => feature = Some(value("--feature")?),
+            "--tags" => {
+                let text = value("--tags")?;
+                tags = Some(TagExpr::parse(&text).map_err(|e| format!("--tags: {}", e.message))?);
+            }
+            "--platform" => {
+                platform = Some(match value("--platform")?.to_ascii_lowercase().as_str() {
+                    "android" => Platform::Android,
+                    "ios" => Platform::Ios,
+                    other => return Err(format!("--platform: {other} is not android or ios")),
+                })
+            }
+            "--device" => device = Some(value("--device")?),
+            "--junit" => junit = Some(std::path::PathBuf::from(value("--junit")?)),
+            other if other.starts_with('-') => {
+                return Err(format!("Unknown option {other}\n\n{RUN_USAGE}"));
+            }
+            other if root.is_none() => root = Some(std::path::PathBuf::from(other)),
+            other => return Err(format!("Unexpected {other}\n\n{RUN_USAGE}")),
+        }
+    }
+    let project = match root {
+        Some(root) => Project::open(&root).map_err(|e| e.to_string())?,
+        None => workspace()
+            .map_err(|e| e.to_string())?
+            .active
+            .ok_or("No active project: pass the project folder")?,
+    };
+    let devices = devices::Devices::new(AdbInspector::discover());
+    let cancel = Cancellation::default();
+    let serial = match device {
+        Some(serial) => serial,
+        None => devices
+            .list_devices(&cancel)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|d| d.state == waru_core::ConnectionState::Ready)
+            .map(|d| d.serial)
+            .find(|s| platform.is_none_or(|p| devices::Devices::platform(s) == p))
+            .ok_or("No ready device (of that platform): start an emulator or simulator")?,
+    };
+    let on = devices::Devices::platform(&serial);
+    if platform.is_some_and(|p| p != on) {
+        return Err(format!(
+            "{serial} is not an {} device",
+            platform.unwrap().label()
+        ));
+    }
+    let planned = project.plan_run(&RunFilter {
+        platform: on,
+        feature: feature.clone(),
+        tags,
+    });
+    if planned.is_empty() {
+        return Err(format!(
+            "No scenario with steps matches on {}{}",
+            on.label(),
+            feature
+                .map(|f| format!(" in feature {f}"))
+                .unwrap_or_default()
+        ));
+    }
+    devices
+        .stop_other_targets(Some(&serial), &cancel)
+        .map_err(|e| e.to_string())?;
+    let driver = devices.app_driver(&serial);
+    println!(
+        "{} · {} scenario run(s) on {serial} ({})",
+        project.name(),
+        planned.len(),
+        on.label()
+    );
+    let mut cases = vec![];
+    for run in &planned {
+        println!("\n{} › {}", run.feature_title, run.title);
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let runner = Runner::new(driver.as_ref(), &run.scenario, &cancel);
+        let results = run_steps(&runner, "  ");
+        let passed = results.len() == run.scenario.steps.len()
+            && results.iter().all(|r| r.outcome == Outcome::Passed);
+        let report = report_json(&run.scenario, &serial, started, &results);
+        if let Err(e) = project.record_run(&run.id, run.row.as_deref(), on, started, &report) {
+            eprintln!("  result not saved: {e}");
+        }
+        cases.push(JunitCase {
+            feature: run.feature_title.clone(),
+            name: run.title.clone(),
+            seconds: results.iter().map(|r| r.duration_ms).sum::<u64>() as f64 / 1000.,
+            failure: (!passed).then(|| {
+                results
+                    .iter()
+                    .find(|r| r.outcome != Outcome::Passed)
+                    .map(|r| format!("step {}: {} — {}", r.index, r.sentence, r.detail))
+                    .unwrap_or_else(|| "stopped before its last step".into())
+            }),
+            log: results.iter().map(waru_core::replay::step_line).collect(),
+        });
+    }
+    let failed: Vec<&JunitCase> = cases.iter().filter(|c| c.failure.is_some()).collect();
+    println!(
+        "\n{} · {} passed, {} failed of {}",
+        if failed.is_empty() {
+            "PASSED"
+        } else {
+            "FAILED"
+        },
+        cases.len() - failed.len(),
+        failed.len(),
+        cases.len()
+    );
+    for case in &failed {
+        println!("  ✗ {} › {}", case.feature, case.name);
+    }
+    if let Some(path) = junit {
+        std::fs::write(&path, junit_xml(&cases))
+            .map_err(|e| format!("JUnit report not written to {}: {e}", path.display()))?;
+        println!("JUnit report: {}", path.display());
+    }
+    Ok(failed.is_empty())
 }
 fn probe(serial: Option<String>) -> waru_core::Result<()> {
     let driver = devices::Devices::new(AdbInspector::discover());

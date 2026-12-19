@@ -242,8 +242,9 @@ impl Inspector {
             workspace,
             project_menu_open: false,
             sessions: vec![],
-            session_search: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Search features & scenarios")),
+            session_search: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search, or tags: @smoke and not @wip")
+            }),
             sessions_sidebar: true,
             session_action: None,
             rename_title: cx.new(|cx| InputState::new(window, cx)),

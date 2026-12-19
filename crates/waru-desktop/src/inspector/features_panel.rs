@@ -6,6 +6,7 @@ use std::path::Path;
 use waru_core::{
     feature::{FeatureFile, FeatureSummary, Platform, ScenarioStatus, ScenarioSummary},
     library,
+    tags::TagExpr,
 };
 
 /// The form, menu or confirmation open in the tree (one at a time).
@@ -35,6 +36,23 @@ pub(super) fn status_mark(status: ScenarioStatus) -> (&'static str, u32) {
         ScenarioStatus::Ready => ("·", MUTED),
         ScenarioStatus::Passed => ("✓", PASS),
         ScenarioStatus::Failed => ("✗", RECORD),
+    }
+}
+/// A search that is a tag expression (it starts with `@`, `(` or `not `),
+/// parsed; `None` for a title search.
+pub(super) fn tag_query(query: &str) -> Option<Result<TagExpr, String>> {
+    let q = query.trim();
+    let lower = q.to_ascii_lowercase();
+    (q.starts_with('@') || q.starts_with('(') || lower.starts_with("not "))
+        .then(|| TagExpr::parse(q).map_err(|e| e.message))
+}
+/// Whether scenario `s` (or, for an outline, one of its rows) has tags that
+/// `filter` matches.
+pub(super) fn tags_match(filter: &TagExpr, s: &ScenarioSummary) -> bool {
+    if s.outline && !s.rows.is_empty() {
+        s.rows.iter().any(|r| filter.matches(&r.tags))
+    } else {
+        filter.matches(&s.all_tags)
     }
 }
 fn title_matches(title: &str, query: &str) -> bool {
@@ -295,7 +313,8 @@ impl Inspector {
         cx.notify();
     }
     /// An outline's example rows below it, each with its status; a click picks
-    /// the row, so Run runs only it.
+    /// the row, so Run runs only it. With a tag filter, only rows it matches.
+    #[allow(clippy::too_many_arguments)]
     fn example_rows(
         &self,
         f: &FeatureSummary,
@@ -303,11 +322,13 @@ impl Inspector {
         si: usize,
         s: &ScenarioSummary,
         scenario_selected: bool,
+        filter: Option<&TagExpr>,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         s.rows
             .iter()
             .enumerate()
+            .filter(|(_, row)| filter.is_none_or(|f| f.matches(&row.tags)))
             .map(|(ri, row)| {
                 let selected =
                     scenario_selected && self.selected_row.as_deref() == Some(row.key.as_str());
@@ -700,6 +721,8 @@ impl Inspector {
     /// when its title or any scenario title matches, and opens.
     pub(super) fn features_tree(&self, query: &str, cx: &mut Context<Self>) -> Div {
         let searching = !query.trim().is_empty();
+        let tags = tag_query(query);
+        let tag_filter = tags.as_ref().and_then(|t| t.as_ref().ok());
         let busy = self.session_busy();
         let mut tree = div().flex().flex_col().gap_0p5();
         if self.active_project().is_none() {
@@ -731,13 +754,52 @@ impl Inspector {
                     })),
             ),
         };
+        match &tags {
+            Some(Err(message)) => {
+                tree = tree.child(
+                    text(format!("Tag filter: {message}"))
+                        .px_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(rgb(RECORD)),
+                )
+            }
+            Some(Ok(filter)) => {
+                let n = self
+                    .features
+                    .iter()
+                    .flat_map(|f| &f.scenarios)
+                    .filter(|s| tags_match(filter, s))
+                    .count();
+                tree = tree.child(
+                    text(format!(
+                        "Tag filter: {n} scenario{} match · Run all runs only these",
+                        if n == 1 { "" } else { "s" }
+                    ))
+                    .px_2()
+                    .pb_1()
+                    .text_xs()
+                    .text_color(rgb(ACCENT)),
+                )
+            }
+            None => {}
+        }
         let mut shown = 0;
         for (fi, f) in self.features.iter().enumerate() {
-            let feature_hit = title_matches(&f.title, query);
+            // A tag filter matches scenarios (tags above Feature reach them);
+            // a broken one hides nothing.
+            let feature_hit = match &tags {
+                Some(Ok(_)) => false,
+                Some(Err(_)) => true,
+                None => title_matches(&f.title, query),
+            };
             let scenarios: Vec<&ScenarioSummary> = f
                 .scenarios
                 .iter()
-                .filter(|s| !searching || feature_hit || title_matches(&s.title, query))
+                .filter(|s| match tag_filter {
+                    Some(filter) => tags_match(filter, s),
+                    None => !searching || feature_hit || title_matches(&s.title, query),
+                })
                 .collect();
             if searching && !feature_hit && scenarios.is_empty() {
                 continue;
@@ -828,6 +890,15 @@ impl Inspector {
             tree = tree.children(self.feature_panel(f, cx));
             if !open {
                 continue;
+            }
+            for note in &f.notes {
+                tree = tree.child(
+                    text(note.clone())
+                        .ml(px(14.))
+                        .px_2()
+                        .text_xs()
+                        .text_color(rgb(WARN)),
+                );
             }
             for (si, s) in scenarios.into_iter().enumerate() {
                 let selected = self
@@ -964,7 +1035,7 @@ impl Inspector {
                 );
                 tree = tree.children(self.scenario_panel_for(f, s, cx));
                 if s.outline {
-                    tree = tree.children(self.example_rows(f, fi, si, s, selected, cx));
+                    tree = tree.children(self.example_rows(f, fi, si, s, selected, tag_filter, cx));
                 }
             }
             if f.error.is_some() || searching {

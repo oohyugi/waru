@@ -9,6 +9,7 @@ pub mod recording;
 pub mod replay;
 pub mod scenario;
 pub mod session;
+pub mod tags;
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
