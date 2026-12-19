@@ -260,43 +260,40 @@ impl Devices {
         path: &std::path::Path,
         cancel: &Cancellation,
     ) -> Result<String> {
+        Self::can_install(serial, path)?;
+        if is_ios(serial) {
+            let app = self.ios.install_app(serial, path, cancel)?;
+            Ok(format!("{} ({})", app.name, app.bundle_id))
+        } else {
+            self.android.install_apk(serial, path, cancel)?;
+            Ok(path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default())
+        }
+    }
+    /// Whether `path` is an app for `serial`'s platform (an `.app` for an iOS
+    /// Simulator, an `.apk` for Android), without installing it.
+    pub fn can_install(serial: &str, path: &std::path::Path) -> Result<()> {
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
+        let wrong = |message: String| Err(InspectError::new("install", message));
         match (ext.as_str(), is_ios(serial)) {
-            ("app", true) => {
-                let app = self.ios.install_app(serial, path, cancel)?;
-                Ok(format!("{} ({})", app.name, app.bundle_id))
-            }
-            ("apk", false) => {
-                self.android.install_apk(serial, path, cancel)?;
-                Ok(path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default())
-            }
-            ("app", false) => Err(InspectError::new(
-                "install",
-                format!(
-                    "{} is an iOS app, but {serial} is an Android device",
-                    path.display()
-                ),
+            ("app", true) | ("apk", false) => Ok(()),
+            ("app", false) => wrong(format!(
+                "{} is an iOS app, but {serial} is an Android device",
+                path.display()
             )),
-            ("apk", true) => Err(InspectError::new(
-                "install",
-                format!(
-                    "{} is an Android app, but {serial} is an iOS Simulator",
-                    path.display()
-                ),
+            ("apk", true) => wrong(format!(
+                "{} is an Android app, but {serial} is an iOS Simulator",
+                path.display()
             )),
-            _ => Err(InspectError::new(
-                "install",
-                format!(
-                    "{} is neither an iOS Simulator .app nor an Android .apk",
-                    path.display()
-                ),
+            _ => wrong(format!(
+                "{} is neither an iOS Simulator .app nor an Android .apk",
+                path.display()
             )),
         }
     }
