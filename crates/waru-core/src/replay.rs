@@ -149,6 +149,7 @@ pub fn report_json(
         "started_unix_ms": started_unix_ms,
         "passed": passed,
         "fingerprint": scenario.fingerprint(),
+        "background_steps": scenario.background,
         "steps": results,
     }))
     .expect("serializable report")
@@ -658,6 +659,7 @@ mod tests {
     fn run_with(driver: &FakeList, steps: Vec<Step>, popups: Vec<PopupRule>) -> Vec<StepResult> {
         let scenario = Scenario {
             schema_version: 1,
+            background: 0,
             feature: String::new(),
             description: vec![],
             title: String::new(),

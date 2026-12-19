@@ -88,6 +88,8 @@ pub struct ExamplesNode { tags, name, description, header: Vec<String>, rows: Ve
 
 ### Fase 1: Background berisi step biasa
 
+**Status: selesai** (branch `feat/gherkin-background`). Baris Background tetap satu daftar berurutan (`FeatureDoc.background`, sebelumnya `popups`): baris yang terbaca sebagai aturan popup jadi aturan, baris lain jadi step. Editor mengedit Background langsung di tab Scenario (bukan editor terpisah), karena perubahannya berlaku untuk seluruh feature.
+
 - `BackgroundNode.steps` dipisah jadi dua:
   - kalimat yang cocok `PopupRule::parse` → `popups`, perilakunya sama seperti sekarang
   - kalimat lain → `background_steps`

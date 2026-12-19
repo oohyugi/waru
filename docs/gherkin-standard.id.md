@@ -52,4 +52,8 @@ Arah: `up` = `atas`, `down` = `bawah`, `left` = `kiri`, `right` = `kanan`.
 | `the user taps position "46%, 88%"` | `pengguna tap posisi "46%, 88%"` |
 | `whenever <popup> appears, the user taps <elemen>` (di `Background:`) | `setiap kali muncul <popup>, pengguna tap <elemen>` (di `Latar:`) |
 
+## Latar
+
+`Latar:` berisi langkah dan aturan popup yang dipakai semua skenario di satu fitur. Langkahnya dijalankan sebelum langkah milik tiap skenario, sedangkan aturan popup (`setiap kali muncul …`) menutup popup kapan pun muncul. Hasil yang diharapkan (`Maka`) sebaiknya ada di skenario. Di tab Scenario, baris **BACKGROUND** berlaku untuk semua skenario di fitur itu, dan tombol **↥ Background** memindahkan langkah ke sana.
+
 Penjelasan setiap langkah, cara waru. merapikan rekaman, popup, dan label multi-baris ada di [standar lengkap](gherkin-standard.md).

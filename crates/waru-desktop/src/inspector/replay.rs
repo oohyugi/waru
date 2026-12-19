@@ -33,6 +33,8 @@ impl RunAll {
 pub(super) struct ReplayRun {
     pub title: String,
     pub steps: Vec<(String, Option<StepResult>)>,
+    /// How many of `steps` come from the feature's `Background:`.
+    pub background: usize,
     pub current: Option<usize>,
     pub running: bool,
     pub cancel: Cancellation,
@@ -202,6 +204,7 @@ impl Inspector {
                 .iter()
                 .map(|s| (s.sentence(), None))
                 .collect(),
+            background: scenario.background,
             current: None,
             running: true,
             cancel: cancel.clone(),

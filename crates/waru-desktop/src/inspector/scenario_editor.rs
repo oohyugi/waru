@@ -6,8 +6,8 @@ use super::*;
 use gpui_component::input::{Input as TextField, InputEvent};
 use waru_core::{
     gherkin::{self, StepArgument},
-    replay::Outcome,
-    scenario::{FeatureDraft, RowCheck, Scenario, ScenarioExtra, Step},
+    replay::{Outcome, StepResult},
+    scenario::{FeatureDraft, PopupRule, RowCheck, Scenario, ScenarioExtra, Step},
 };
 
 /// Editable rows of the saved scenario.
@@ -16,17 +16,18 @@ pub(super) struct ScenarioRows {
     pub feature: String,
     pub title: Option<Entity<InputState>>,
     pub description: Option<Entity<InputState>>,
-    pub popups: Vec<Entity<InputState>>,
+    /// `Background:` rows: popup rules and steps shared by the feature's scenarios.
+    pub background: Vec<Entity<InputState>>,
     pub steps: Vec<Entity<InputState>>,
     /// Kept as loaded (kind, description, examples); its step arguments and
-    /// `popup_arguments` follow the rows as they are added, removed or moved.
+    /// `background_arguments` follow the rows as they are added, removed or moved.
     pub extra: ScenarioExtra,
-    pub popup_arguments: Vec<Option<StepArgument>>,
+    pub background_arguments: Vec<Option<StepArgument>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum RowKind {
-    Popup,
+    Background,
     Step,
 }
 
@@ -108,10 +109,10 @@ impl Inspector {
             .detach();
             input
         };
-        let popups = draft
-            .popups
+        let background = draft
+            .background
             .iter()
-            .map(|s| self.new_field(s, Some(RowKind::Popup), window, cx))
+            .map(|s| self.new_field(s, Some(RowKind::Background), window, cx))
             .collect();
         let steps = draft
             .steps
@@ -122,27 +123,27 @@ impl Inspector {
             feature: draft.feature.clone(),
             title: Some(title),
             description: Some(description),
-            popups,
+            background,
             steps,
             extra: draft.extra.clone(),
-            popup_arguments: draft.popup_arguments.clone(),
+            background_arguments: draft.background_arguments.clone(),
         };
     }
     fn rows_of(&self, kind: RowKind) -> &Vec<Entity<InputState>> {
         match kind {
-            RowKind::Popup => &self.scenario_rows.popups,
+            RowKind::Background => &self.scenario_rows.background,
             RowKind::Step => &self.scenario_rows.steps,
         }
     }
     fn rows_of_mut(&mut self, kind: RowKind) -> &mut Vec<Entity<InputState>> {
         match kind {
-            RowKind::Popup => &mut self.scenario_rows.popups,
+            RowKind::Background => &mut self.scenario_rows.background,
             RowKind::Step => &mut self.scenario_rows.steps,
         }
     }
     fn arguments_of_mut(&mut self, kind: RowKind) -> &mut Vec<Option<StepArgument>> {
         match kind {
-            RowKind::Popup => &mut self.scenario_rows.popup_arguments,
+            RowKind::Background => &mut self.scenario_rows.background_arguments,
             RowKind::Step => &mut self.scenario_rows.extra.arguments,
         }
     }
@@ -176,6 +177,24 @@ impl Inspector {
         }
         cx.notify();
     }
+    /// Moves step `index` to the end of the feature's `Background:`, so every
+    /// scenario of the feature runs it first.
+    fn move_to_background(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.replay_running() || index >= self.scenario_rows.steps.len() {
+            return;
+        }
+        let rows = &mut self.scenario_rows;
+        let input = rows.steps.remove(index);
+        let argument = rows.extra.argument(index).cloned();
+        gherkin::remove_argument(&mut rows.extra.arguments, index);
+        if argument.is_some() {
+            rows.background_arguments
+                .resize(rows.background.len(), None);
+            rows.background_arguments.push(argument);
+        }
+        rows.background.push(input);
+        cx.notify();
+    }
     fn move_step(&mut self, index: usize, up: bool, cx: &mut Context<Self>) {
         if self.replay_running() {
             return;
@@ -204,11 +223,11 @@ impl Inspector {
                 .map(|d| value(d).lines().map(str::to_string).collect())
                 .unwrap_or_default(),
             title: rows.title.as_ref().map(value).unwrap_or_default(),
-            popups: rows.popups.iter().map(value).collect(),
+            background: rows.background.iter().map(value).collect(),
             steps: rows.steps.iter().map(value).collect(),
             lang: self.lang(),
             extra: rows.extra.clone(),
-            popup_arguments: rows.popup_arguments.clone(),
+            background_arguments: rows.background_arguments.clone(),
         }
     }
     /// The file text the current edits would save.
@@ -509,25 +528,49 @@ impl Inspector {
                 );
         }
 
-        // Popup rules under `Background:`, from files written before optional
-        // popup steps (`… if … appears`) existed.
-        let mut popups = div()
+        // `Background:` rows: popup rules, and steps run before every scenario
+        // of the feature (the first `background` results of a run).
+        let run = self.replay.as_ref();
+        let mut background = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(heading("POPUPS (BACKGROUND)"));
-        for (i, (input, check)) in self
+            .child(heading("BACKGROUND"))
+            .child(label(
+                "Shared by every scenario of this feature: steps run first, popup rules close popups whenever they show.",
+            ));
+        let mut ran = 0;
+        for (i, ((input, check), sentence)) in self
             .scenario_rows
-            .popups
+            .background
             .iter()
-            .zip(draft.check_popups())
+            .zip(draft.check_background())
+            .zip(&draft.background)
             .enumerate()
         {
+            let rule = PopupRule::parse(sentence).is_some();
+            let result = (!rule && !sentence.trim().is_empty())
+                .then(|| {
+                    ran += 1;
+                    run.filter(|r| ran <= r.background)
+                        .and_then(|r| step_result(r, ran - 1, sentence))
+                })
+                .flatten();
             let problem = match check {
                 RowCheck::Problem { message, .. } => Some(message),
                 RowCheck::Ok { .. } => None,
             };
-            popups = popups.child(
+            let (mark, color) = match (rule, &result) {
+                (true, _) => ("⚑", RECORD),
+                (false, Some(r)) => r.mark(),
+                (false, None) => ("·", MUTED),
+            };
+            let border = match (&problem, &result) {
+                (Some(_), _) => RECORD,
+                (None, Some(r)) => r.border(),
+                _ => 0,
+            };
+            background = background.child(
                 div()
                     .flex()
                     .flex_col()
@@ -535,31 +578,36 @@ impl Inspector {
                     .p_2()
                     .rounded_sm()
                     .border_1()
-                    .border_color(if problem.is_some() {
-                        rgb(RECORD)
-                    } else {
-                        rgba(0)
-                    })
+                    .border_color(if border == 0 { rgba(0) } else { rgb(border) })
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_1()
-                            .child(text("⚑").text_xs().text_color(rgb(RECORD)))
+                            .child(text(mark).text_xs().text_color(rgb(color)))
                             .child(label(check.keyword()))
                             .child(div().flex_1())
-                            .child(small(format!("popup-del-{i}").into(), "×").on_click(
-                                cx.listener(move |v, _, _, cx| v.remove_row(RowKind::Popup, i, cx)),
+                            .child(small(format!("background-del-{i}").into(), "×").on_click(
+                                cx.listener(move |v, _, _, cx| {
+                                    v.remove_row(RowKind::Background, i, cx)
+                                }),
                             )),
                     )
                     .child(TextField::new(input).w(row_w).disabled(!editable))
-                    .children(problem.map(|m| text(m).text_xs().text_color(rgb(RECORD)))),
+                    .children(problem.map(|m| text(m).text_xs().text_color(rgb(RECORD))))
+                    .children(result.and_then(|r| r.detail())),
             );
         }
-        let has_popups = !self.scenario_rows.popups.is_empty();
+        let background_count = self.scenario_rows.background.len();
+        background = background.child(
+            small("background-add".into(), "+ Add background step").on_click(cx.listener(
+                move |v, _, window, cx| {
+                    v.insert_row(RowKind::Background, background_count, window, cx)
+                },
+            )),
+        );
 
         // Steps, with the last run's result under each.
-        let run = self.replay.as_ref();
         let mut steps = div().flex().flex_col().gap_2().child(heading("STEPS"));
         let count = self.scenario_rows.steps.len();
         for (i, ((input, check), sentence)) in self
@@ -570,36 +618,18 @@ impl Inspector {
             .zip(&draft.steps)
             .enumerate()
         {
-            // A result belongs to this row only if the run used the same step.
-            let result = run
-                .and_then(|r| r.steps.get(i))
-                .filter(|(ran, _)| Step::parse(ran) == Step::parse(sentence));
-            let current =
-                run.is_some_and(|r| r.running && r.current == Some(i)) && result.is_some();
-            let (mark, color) = match result.and_then(|(_, r)| r.as_ref()).map(|r| &r.outcome) {
-                Some(Outcome::Passed) => ("✓", PASS),
-                Some(_) => ("✗", FAIL),
-                None if current => ("▶", TEXT),
-                None => ("·", MUTED),
-            };
+            // Results of a run start with its Background steps.
+            let result = run.and_then(|r| step_result(r, r.background + i, sentence));
+            let (mark, color) = result.as_ref().map_or(("·", MUTED), RowResult::mark);
             let problem = match check {
                 RowCheck::Problem { message, .. } => Some(message),
                 RowCheck::Ok { .. } => None,
             };
-            let border = if problem.is_some() || mark == "✗" {
-                if problem.is_some() { RECORD } else { FAIL }
-            } else if current {
-                BORDER_ON
-            } else {
-                0
+            let border = match (&problem, &result) {
+                (Some(_), _) => RECORD,
+                (None, Some(r)) => r.border(),
+                _ => 0,
             };
-            let detail = result.and_then(|(_, r)| r.as_ref()).map(|r| {
-                let mut d = format!("{} · {:.1}s", r.detail, r.duration_ms as f64 / 1000.);
-                if !r.popups.is_empty() {
-                    d.push_str(&format!(" · popup closed: {}", r.popups.join(", ")));
-                }
-                (d, r.outcome == Outcome::Passed)
-            });
             let mut row =
                 div()
                     .flex()
@@ -628,6 +658,11 @@ impl Inspector {
                                     cx.listener(move |v, _, _, cx| v.move_step(i, false, cx)),
                                 ))
                             })
+                            .child(
+                                small(format!("step-bg-{i}").into(), "↥ Background").on_click(
+                                    cx.listener(move |v, _, _, cx| v.move_to_background(i, cx)),
+                                ),
+                            )
                             .child(small(format!("step-del-{i}").into(), "×").on_click(
                                 cx.listener(move |v, _, _, cx| v.remove_row(RowKind::Step, i, cx)),
                             )),
@@ -636,24 +671,18 @@ impl Inspector {
             if let Some(message) = problem {
                 row = row.child(text(message).text_xs().text_color(rgb(RECORD)));
             }
-            if let Some((detail, passed)) = detail {
-                row = row.child(text(detail).text_xs().text_color(rgb(if passed {
-                    MUTED
-                } else {
-                    FAIL
-                })));
-            }
+            row = row.children(result.and_then(|r| r.detail()));
             steps = steps.child(row);
         }
         steps = steps.child(small("step-add".into(), "+ Add step").on_click(
             cx.listener(move |v, _, window, cx| v.insert_row(RowKind::Step, count, window, cx)),
         ));
         let blocking = draft.blocking_problem();
-        body.when(has_popups, |d| d.child(popups))
+        body.child(background)
             .child(steps)
             .children(blocking.map(|m| text(m).text_xs().text_color(rgb(RECORD))))
             .child(label(
-                "Keywords (Given, When, Then, And) follow from each sentence, in the language picked above; the file is saved in English. Enter adds a row below. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.md.",
+                "Keywords (Given, When, Then, And) follow from each sentence, in the language picked above; the file is saved in English. Enter adds a row below. ↥ Background moves a step into the feature's Background, so every scenario runs it first. A popup that may not show: the user taps text \"Close\" if text \"…\" appears. Sentences: docs/gherkin-standard.md.",
             ))
     }
 
@@ -698,4 +727,54 @@ impl Inspector {
             .child(checks)
             .children(self.replay_panel().map(|p| p.text_xs()))
     }
+}
+
+/// A run's result for one row, when the run used the same step there.
+struct RowResult<'a> {
+    result: Option<&'a StepResult>,
+    current: bool,
+}
+impl RowResult<'_> {
+    fn mark(&self) -> (&'static str, u32) {
+        match (self.result.map(|r| &r.outcome), self.current) {
+            (Some(Outcome::Passed), _) => ("✓", PASS),
+            (Some(_), _) => ("✗", FAIL),
+            (None, true) => ("▶", TEXT),
+            (None, false) => ("·", MUTED),
+        }
+    }
+    /// Only a running or failed step gets a frame.
+    fn border(&self) -> u32 {
+        match (self.result, self.current) {
+            (Some(r), _) if r.outcome != Outcome::Passed => FAIL,
+            (None, true) => BORDER_ON,
+            _ => 0,
+        }
+    }
+    fn detail(&self) -> Option<Div> {
+        let r = self.result?;
+        let mut d = format!("{} · {:.1}s", r.detail, r.duration_ms as f64 / 1000.);
+        if !r.popups.is_empty() {
+            d.push_str(&format!(" · popup closed: {}", r.popups.join(", ")));
+        }
+        let color = if r.outcome == Outcome::Passed {
+            MUTED
+        } else {
+            FAIL
+        };
+        Some(text(d).text_xs().text_color(rgb(color)))
+    }
+}
+/// The result of step `index` of `run`, if the run used the same step as the
+/// row reading `sentence`.
+fn step_result<'a>(
+    run: &'a super::replay::ReplayRun,
+    index: usize,
+    sentence: &str,
+) -> Option<RowResult<'a>> {
+    let (ran, result) = run.steps.get(index)?;
+    (Step::parse(ran) == Step::parse(sentence)).then(|| RowResult {
+        result: result.as_ref(),
+        current: run.running && run.current == Some(index),
+    })
 }

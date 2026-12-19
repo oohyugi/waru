@@ -27,6 +27,7 @@ Older Indonesian files (`<slug>.id.feature`) are read and rewritten as English `
 | `When` | the first action |
 | `Then` | the first expected result |
 | `And` / `But` | each following step of the same kind |
+| `Background` | steps and popup rules shared by every scenario of a feature (see [Background](#background)) |
 
 ## Naming an element
 
@@ -90,6 +91,31 @@ Expected results (`Then …`) are never guessed. While recording, turn on **✓ 
 
 The runner (`waru-core/src/replay.rs`) only uses the `AppDriver` trait: read the screen as a list of elements (text, accessibility label, position, scrollable), tap, long-press, swipe, type, Back/Home and open an app. Android implements it in `waru-android/src/automation.rs`, the iOS Simulator in `waru-ios`. For the web (Playwright, for instance) implement the same trait and fill `apps.<name>.web`; scenarios and their vocabulary stay the same.
 
+## Background
+
+`Background:` holds what every scenario of a feature shares:
+
+```gherkin
+Feature: Checkout
+
+  Background:
+    Given the user opens the app "Shop"
+    And whenever text "Rate us" appears, the user presses the back button
+    When the user taps text "Sign in"
+
+  Scenario: Empty cart
+    When the user taps text "Cart"
+    Then text "Your cart is empty" is visible
+```
+
+- **Steps** run before each scenario's own steps, in the order written. A run of "Empty cart" opens the app, signs in, then taps Cart. Results show the Background steps first; a run counts them in its fingerprint, so editing the Background marks the feature's runs as changed.
+- **Popup rules** (`whenever … appears, …`) are not steps: the runner closes that popup whenever it shows (see [Popups](#popups-that-show-up-on-their-own)).
+- Keywords follow from each row like in a scenario; a popup rule reads as `Given`.
+- Expected results (`Then`) belong in scenarios; one in the Background is flagged, because it is checked before every scenario.
+- A scenario with no steps of its own stays a draft; the Background alone is not run.
+- In the Scenario tab, the **BACKGROUND** rows are shared by every scenario of the feature: editing them edits the feature. **↥ Background** on a step moves it there.
+- A recording written into a feature leaves out the steps at its start that repeat the Background's steps (opening the app, for instance).
+
 ## Editing a scenario
 
 A recorded scenario may be edited, in waru.'s Scenario tab (per step, or the whole file with **Edit as text**) or in another editor. Saved from the per-step view, waru. rewrites keywords and review comments to match each sentence. The runner always reads the saved file. `Scenario::check_feature` checks every line with the same sentence table as the runner, so lines that would fail or be ignored show up before a run.
@@ -119,6 +145,6 @@ Login, rating and promo popups can appear a few seconds after the app opens, or 
 - **While recording:** press **⚑ Popup** below the device screen, click the popup's title or message (not sent to the device), then close the popup as usual. The next tap or Back becomes the `… if … appears` step.
 - **Other automation** needs its own mapping for this sentence (tap when the trigger is visible). A plain `tap` rule would reject it because it holds two values.
 
-Older files that write the rule under `Background:` (`whenever "…" appears, the user taps "Close"`) still run the same way.
+A rule written under `Background:` (`whenever "…" appears, the user taps "Close"`) works the same way for every scenario of the feature.
 
 The first step after `opens the app` may wait up to 30 seconds for its element (other steps 5 seconds), because an app's first screen can stay on a splash screen for a while.
